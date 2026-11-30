@@ -100,13 +100,20 @@ export async function handle(req: Request, env: Env, deps: Deps = {}): Promise<R
   // 호출마다 연결 유효성 확인(폐기·만료 즉시 반영). 실패하면 닫힌 상태.
   let link: { owner_id: string; scopes: string[]; expires_at: string } | undefined;
   try {
-    const rows = await dataApi(env, user.token, "POST", "/rpc/my_agent_link", {}, { fetchImpl: deps.fetchImpl }) as typeof link[];
+    // my_principal: AI 전용 계정 연결 또는 회원 본인 계정의 client 연결(OAuth 동의 때 생성). DB가 옛 버전이면 my_agent_link.
+    let rows: typeof link[];
+    try {
+      rows = await dataApi(env, user.token, "POST", "/rpc/my_principal", {}, { fetchImpl: deps.fetchImpl }) as typeof link[];
+    } catch (e) {
+      if (!(e instanceof DataApiError && e.status === 404)) throw e;
+      rows = await dataApi(env, user.token, "POST", "/rpc/my_agent_link", {}, { fetchImpl: deps.fetchImpl }) as typeof link[];
+    }
     link = rows?.[0];
   } catch (e) {
     if (e instanceof DataApiError && (e.status === 401 || e.status === 403)) return jsonRpcError(401, -32001, "Unauthorized", challenge(true));
     return jsonRpcError(503, -32000, "Upstream unavailable");
   }
-  if (!link) return jsonRpcError(403, -32003, "Forbidden: no active agent link for this account");
+  if (!link) return jsonRpcError(403, -32003, "Forbidden: no active AI link for this account (connect again from the AI app)");
 
   const server = buildServer({ env, token: user.token, ownerId: link.owner_id, scopes: link.scopes, fetchImpl: deps.fetchImpl });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

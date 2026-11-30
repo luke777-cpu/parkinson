@@ -46,7 +46,9 @@ var LEGACY_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 function tr(ko, en){ try{ return (typeof currentLang==="function" && currentLang()==="en") ? en : ko; }catch(e){ return ko; } }
 function esc(s){ return String(s==null?"":s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]; }); }
-function cfg(){ var c = window.YAKHYO_CLOUD_CONFIG || {}; return { url: String(c.supabaseUrl||"").replace(/\/+$/,""), key: String(c.publishableKey||"") }; }
+function cfg(){ var c = window.YAKHYO_CLOUD_CONFIG || {}; return { url: String(c.supabaseUrl||"").replace(/\/+$/,""), key: String(c.publishableKey||""), prod: c.stage==="prod" }; }
+function cardTitle(){ return cfg().prod ? tr("클라우드 연동","Cloud sync") : tr("클라우드 연동 (시험)","Cloud sync (beta)"); }
+function serverWord(ko){ return cfg().prod ? (ko ? "약효일지 서버(Supabase, 서울)" : "the Yakhyo server (Supabase, Seoul)") : (ko ? "시험 서버(Supabase)" : "a test server (Supabase)"); }
 function configured(){ var c=cfg(); return /^https?:\/\//.test(c.url) && /^sb_publishable_/.test(c.key); }
 function isEnabled(){ try{ return localStorage.getItem(ENABLED_KEY)==="1"; }catch(e){ return false; } }
 
@@ -300,7 +302,40 @@ function netFetch(url, init){
 function authCall(path, body){
   var c = cfg();
   return netFetch(c.url+"/auth/v1"+path, { method:"POST", headers:{ apikey:c.key, "content-type":"application/json" }, body:JSON.stringify(body) })
-    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok) { var e=new Error("AUTH_"+r.status); e.status=r.status; throw e; } return j; }); });
+    .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok) { var e=new Error("AUTH_"+r.status); e.status=r.status; e.detail=(j && (j.msg || j.error_description || j.message)) || ""; throw e; } return j; }); });
+}
+var CONSENT_VERSION = "2026-11-30";
+function appUrl(){ return location.href.split("#")[0].split("?")[0]; }
+/* 초대 가입: 서버 훅이 초대 코드·동의를 확인한다. 메일 인증이 켜져 있으면 세션 없이 돌아온다. */
+function signUp(email, password, invite){
+  return authCall("/signup?redirect_to="+encodeURIComponent(appUrl()), {
+    email:email, password:password,
+    data:{ invite_code:invite, consent_health:true, consent_version:CONSENT_VERSION }
+  }).then(function(j){
+    if(j && j.access_token){ storeTokenResponse(j); return {session:true}; }
+    return {session:false};
+  });
+}
+function recoverPassword(email){ return authCall("/recover?redirect_to="+encodeURIComponent(appUrl()), {email:email}); }
+function updatePassword(pw){
+  return ensureSession().then(function(s){
+    var c = cfg();
+    return netFetch(c.url+"/auth/v1/user", { method:"PUT", headers:{ apikey:c.key, authorization:"Bearer "+s.access_token, "content-type":"application/json" }, body:JSON.stringify({password:pw}) })
+      .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok){ var e=new Error("AUTH_"+r.status); e.status=r.status; e.detail=(j && (j.msg||j.message))||""; throw e; } return j; }); });
+  });
+}
+/* 메일 링크(가입 인증·비밀번호 재설정)로 돌아왔을 때: 주소의 #access_token을 세션으로 받고 주소에서 지운다. */
+function consumeAuthRedirect(){
+  var h = location.hash || "";
+  if(h.indexOf("access_token=")<0 && h.indexOf("error_description=")<0) return null;
+  var q = new URLSearchParams(h.replace(/^#/, ""));
+  try{ history.replaceState(null, "", appUrl()); }catch(e){}
+  if(q.get("error_description")) return {error:q.get("error_description")};
+  var at = q.get("access_token"), rt = q.get("refresh_token"), exp = parseInt(q.get("expires_in")||"3600",10);
+  if(!at || !rt) return null;
+  var claims = {}; try{ claims = JSON.parse(atob(at.split(".")[1].replace(/-/g,"+").replace(/_/g,"/"))); }catch(e){}
+  setSession({ access_token:at, refresh_token:rt, expires_at:Math.floor(Date.now()/1000)+exp, user_id:claims.sub, email:claims.email });
+  return {type:q.get("type")||""};
 }
 function storeTokenResponse(j){
   var s = { access_token:j.access_token, refresh_token:j.refresh_token, expires_at:j.expires_at, user_id:j.user && j.user.id, email:j.user && j.user.email };
@@ -339,6 +374,7 @@ function errText(e){
   if(!e) return tr("알 수 없는 오류","Unknown error");
   if(e.name==="AbortError" || e.name==="TypeError") return tr("연결할 수 없어요. 로컬 기록은 그대로예요.","Can't connect. Local records still work.");
   if(e.status===401 || e.message==="NO_SESSION") return tr("로그인이 필요해요","Please sign in");
+  if(/AUTH_/.test(e.message) && e.detail && !/invalid login credentials/i.test(e.detail)) return e.detail;
   if(e.status===400 && /AUTH_/.test(e.message)) return tr("이메일 또는 비밀번호를 확인하세요","Check email or password");
   if(e.status===403) return tr("권한이 없어요","Not allowed");
   if(e.status===409) return tr("같은 요청 키로 다른 내용이 이미 보내졌어요. 업로드 계획을 다시 만드세요.","Request key conflict. Rebuild the upload plan.");
@@ -387,7 +423,7 @@ function summarizePlan(st){
 }
 
 /* ---------- UI ---------- */
-var ui = { preview:null, msg:"", busy:false };
+var ui = { preview:null, msg:"", busy:false, mode:"login" };
 function el(id){ return document.getElementById(id); }
 function fmtKst(iso){
   var d = new Date(Date.parse(iso) + 9*3600000);
@@ -422,17 +458,41 @@ function render(){
     bindBackup(); return;
   }
   var on = isEnabled(), s = getSession();
-  var h = '<div class="li"><div class="grow"><div class="name">'+tr("클라우드 연동 (시험)","Cloud sync (beta)")+'</div><div class="meta">'+
-    tr("켜고 로그인하면 미리보기에서 고른 복약·상태·생활 기록만 시험 서버(Supabase)에 저장할 수 있어요. 자동으로 보내지는 기록은 없고, 메모·약 목록·알림·설정은 보내지 않아요. 연결한 AI 에이전트는 여기 저장된 기록을 읽고 추가 요청을 보낼 수 있어요(확정은 승인할 때만. ④에서 '바로 기록'을 켠 AI는 한도 안에서 바로 기록되고 24시간 안에 ⑥에서 취소할 수 있어요). 로그인해 두면 AI 기록은 이 기기 기록에 자동으로 추가돼요.","When on and signed in, only the med/state/life records you pick in the preview can be stored on a test server (Supabase). Nothing is sent automatically; notes, med list, reminders and settings are never sent. A linked AI agent can read the stored records and send add requests (confirmed only when you approve, unless you turn on direct recording for that AI in ④ — undo within 24h in ⑥). While signed in, AI records are added to this device automatically.")+' <a href="privacy.html" target="_blank" rel="noopener">'+tr("개인정보 처리방침","Privacy policy")+'</a>'+
+  var h = '<div class="li"><div class="grow"><div class="name">'+cardTitle()+'</div><div class="meta">'+
+    tr("켜고 로그인하면 미리보기에서 고른 복약·상태·생활 기록만 "+serverWord(true)+"에 저장할 수 있어요. 자동으로 보내지는 기록은 없고, 메모·약 목록·알림·설정은 보내지 않아요. 연결한 AI 에이전트는 여기 저장된 기록을 읽고 추가 요청을 보낼 수 있어요(확정은 승인할 때만. ④에서 '바로 기록'을 켠 AI는 한도 안에서 바로 기록되고 24시간 안에 ⑥에서 취소할 수 있어요). 로그인해 두면 AI 기록은 이 기기 기록에 자동으로 추가돼요.","When on and signed in, only the med/state/life records you pick in the preview can be stored on "+serverWord(false)+". Nothing is sent automatically; notes, med list, reminders and settings are never sent. A linked AI agent can read the stored records and send add requests (confirmed only when you approve, unless you turn on direct recording for that AI in ④ — undo within 24h in ⑥). While signed in, AI records are added to this device automatically.")+' <a href="privacy.html" target="_blank" rel="noopener">'+tr("개인정보 처리방침","Privacy policy")+'</a>'+
     '</div></div><button class="btn ghost" id="cbToggle" style="width:auto">'+(on?tr("끄기","Turn off"):tr("켜기","Turn on"))+'</button></div>';
   h += backupRowHtml();
   if(on){
     if(!s){
-      h += '<div class="li" style="flex-wrap:wrap; gap:6px"><input id="cbEmail" type="email" autocomplete="username" placeholder="email" style="flex:1; min-width:140px">'+
-        '<input id="cbPw" type="password" autocomplete="current-password" placeholder="password" style="flex:1; min-width:120px">'+
-        '<button class="btn" id="cbLogin" style="width:auto">'+tr("로그인","Sign in")+'</button></div>';
+      if(ui.mode==="signup"){
+        h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("초대 코드로 가입","Sign up with invite code")+'</div>'+
+          '<input id="cbSuEmail" type="email" autocomplete="username" placeholder="'+tr("이메일","Email")+'" style="flex:1; min-width:160px">'+
+          '<input id="cbSuPw" type="password" autocomplete="new-password" placeholder="'+tr("비밀번호(12자 이상)","Password (12+ chars)")+'" style="flex:1; min-width:140px">'+
+          '<input id="cbSuPw2" type="password" autocomplete="new-password" placeholder="'+tr("비밀번호 확인","Confirm password")+'" style="flex:1; min-width:140px">'+
+          '<input id="cbSuCode" type="text" autocomplete="off" placeholder="'+tr("초대 코드","Invite code")+'" style="flex:1; min-width:120px; text-transform:uppercase"></div>'+
+          '<div class="li" style="flex-wrap:wrap; gap:6px"><label style="display:flex; gap:8px; align-items:flex-start"><input id="cbSuConsent" type="checkbox" style="width:auto; margin-top:3px"><span class="meta">'+
+          tr("[필수] 건강정보 수집·이용 동의 — 목적: 내 복약·상태·생활 기록 보관, 내가 연결한 AI의 조회·기록 요청. 항목: 계정 이메일, 내가 올리거나 내가 승인·허용한 AI가 기록한 복약·상태·생활 기록. 보관: 탈퇴(삭제 요청) 시까지. 동의하지 않을 수 있지만 그러면 클라우드 기능을 쓸 수 없어요.",
+             "[Required] Consent to collect and use health information — purpose: storing my medication/state/life records and letting AIs I link read them and request records. Items: account email and those records. Kept until I leave (request deletion). Without consent the cloud features can't be used.")+
+          ' <a href="privacy.html" target="_blank" rel="noopener">'+tr("처리방침","Privacy policy")+'</a></span></label></div>'+
+          '<div class="li" style="gap:6px"><button class="btn" id="cbSignup" style="width:auto">'+tr("가입","Sign up")+'</button><button class="btn ghost" id="cbToLogin" style="width:auto">'+tr("로그인으로","Back to sign in")+'</button></div>';
+      } else if(ui.mode==="recover"){
+        h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("비밀번호 재설정 메일 받기","Get a password reset email")+'</div>'+
+          '<input id="cbRcEmail" type="email" autocomplete="username" placeholder="'+tr("가입한 이메일","Your email")+'" style="flex:1; min-width:160px">'+
+          '<button class="btn" id="cbRecover" style="width:auto">'+tr("메일 보내기","Send")+'</button><button class="btn ghost" id="cbToLogin" style="width:auto">'+tr("로그인으로","Back")+'</button></div>';
+      } else {
+        h += '<div class="li" style="flex-wrap:wrap; gap:6px"><input id="cbEmail" type="email" autocomplete="username" placeholder="email" style="flex:1; min-width:140px">'+
+          '<input id="cbPw" type="password" autocomplete="current-password" placeholder="password" style="flex:1; min-width:120px">'+
+          '<button class="btn" id="cbLogin" style="width:auto">'+tr("로그인","Sign in")+'</button></div>'+
+          '<div class="li" style="gap:6px"><button class="btn ghost" id="cbToSignup" style="width:auto">'+tr("초대 코드로 가입","Sign up with invite")+'</button><button class="btn ghost" id="cbToRecover" style="width:auto">'+tr("비밀번호를 잊었어요","Forgot password")+'</button></div>';
+      }
     } else {
       h += '<div class="li"><div class="grow"><div class="meta">'+tr("로그인됨","Signed in")+': '+esc(s.email||"")+'</div></div><button class="btn ghost" id="cbLogout" style="width:auto">'+tr("로그아웃","Sign out")+'</button></div>';
+      if(ui.mode==="newpw"){
+        h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("새 비밀번호 정하기","Set a new password")+'</div>'+
+          '<input id="cbNpw" type="password" autocomplete="new-password" placeholder="'+tr("새 비밀번호(12자 이상)","New password (12+)")+'" style="flex:1; min-width:140px">'+
+          '<input id="cbNpw2" type="password" autocomplete="new-password" placeholder="'+tr("확인","Confirm")+'" style="flex:1; min-width:140px">'+
+          '<button class="btn" id="cbNewPw" style="width:auto">'+tr("저장","Save")+'</button></div>';
+      }
       if(s.is_agent){
         h += '<div class="li" id="cbAgentNotice"><div class="grow"><div class="name">'+tr("이 계정은 AI 에이전트 전용이에요","This is an AI-agent-only account")+'</div><div class="meta">'+
           tr("승인·기록 올리기·연결 관리는 본인(사용자) 계정으로 로그인해야 해요. 로그아웃 후 다시 로그인하세요.","Approving, uploading and managing links need your own (user) account. Sign out and sign in again.")+'</div></div></div>';
@@ -447,7 +507,7 @@ function render(){
         '<button class="btn ghost" id="cbPreview" style="width:auto">'+tr("미리보기","Preview")+'</button></div><div id="cbPreviewBox"></div>';
       h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("② 에이전트 추가 요청 승인","② Approve agent requests")+'</div><button class="btn ghost" id="cbPending" style="width:auto">'+tr("요청 불러오기","Load requests")+'</button></div><div id="cbPendingBox"></div>';
       h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("③ 공유된 기록 보기(원격, 읽기 전용)","③ Shared records (remote, read-only)")+'</div><input id="cbDay" type="date" value="'+todayIso(0)+'"><button class="btn ghost" id="cbRemote" style="width:auto">'+tr("보기","View")+'</button></div><div id="cbRemoteBox"></div>';
-      h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("④ 에이전트 연결","④ Agent links")+'</div><button class="btn ghost" id="cbLinks" style="width:auto">'+tr("연결 보기","Show links")+'</button></div><div id="cbLinksBox"></div>';
+      h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("④ 연결된 AI","④ Linked AIs")+'</div><button class="btn ghost" id="cbLinks" style="width:auto">'+tr("연결 보기","Show links")+'</button></div><div id="cbLinksBox"></div>';
       h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("⑤ 서버 기록 가져오기(내 앱 기록에 추가)","⑤ Import server records into this app")+'</div>'+
         '<input id="cbImpFrom" type="date" value="'+todayIso(-6)+'"> ~ <input id="cbImpTo" type="date" value="'+todayIso(0)+'">'+
         '<button class="btn ghost" id="cbImpPreview" style="width:auto">'+tr("미리보기","Preview")+'</button>'+
@@ -470,7 +530,36 @@ function render(){
     setMsg(tr("로그인 중…","Signing in…"));
     signIn(em, pw).then(function(){ setMsg(tr("로그인했어요","Signed in")); lastSync = 0; render(); }).catch(function(e){ setMsg(errText(e)); });
   };
-  var lo = el("cbLogout"); if(lo) lo.onclick = function(){ signOut().then(function(){ setMsg(""); render(); }); };
+  var lo = el("cbLogout"); if(lo) lo.onclick = function(){ ui.mode = "login"; signOut().then(function(){ setMsg(""); render(); }); };
+  function go(m){ return function(){ ui.mode = m; setMsg(""); render(); }; }
+  var ts = el("cbToSignup"); if(ts) ts.onclick = go("signup");
+  var tr2 = el("cbToRecover"); if(tr2) tr2.onclick = go("recover");
+  var tl = el("cbToLogin"); if(tl) tl.onclick = go("login");
+  var su = el("cbSignup"); if(su) su.onclick = function(){
+    var em = el("cbSuEmail").value.trim(), pw = el("cbSuPw").value, pw2 = el("cbSuPw2").value, code = el("cbSuCode").value.trim().toUpperCase();
+    if(!em || !pw || !code){ setMsg(tr("이메일·비밀번호·초대 코드를 모두 입력하세요","Fill in email, password and invite code")); return; }
+    if(pw.length < 12){ setMsg(tr("비밀번호는 12자 이상이어야 해요","Password must be 12+ characters")); return; }
+    if(pw !== pw2){ setMsg(tr("비밀번호 확인이 달라요","Passwords don't match")); return; }
+    if(!el("cbSuConsent").checked){ setMsg(tr("건강정보 수집·이용에 동의해야 가입할 수 있어요","Consent is required to sign up")); return; }
+    su.disabled = true; setMsg(tr("가입 중…","Signing up…"));
+    signUp(em, pw, code).then(function(r){
+      el("cbSuPw").value = ""; el("cbSuPw2").value = "";
+      if(r.session){ return signIn(em, pw).catch(function(){}).then(function(){ ui.mode = "login"; setMsg(tr("가입했어요","Signed up")); render(); }); }
+      ui.mode = "login"; setMsg(tr("가입 신청됐어요. 메일함의 인증 링크를 누른 뒤 로그인하세요.","Check your email to confirm, then sign in.")); render();
+    }).catch(function(e){ su.disabled = false; setMsg(errText(e)); });
+  };
+  var rc = el("cbRecover"); if(rc) rc.onclick = function(){
+    var em = el("cbRcEmail").value.trim(); if(!em){ setMsg(tr("이메일을 입력하세요","Enter your email")); return; }
+    rc.disabled = true;
+    recoverPassword(em).then(function(){ ui.mode = "login"; setMsg(tr("메일을 보냈어요. 메일의 링크를 누르면 이 화면에서 새 비밀번호를 정할 수 있어요.","Email sent. Open the link to set a new password here.")); render(); })
+      .catch(function(e){ rc.disabled = false; setMsg(errText(e)); });
+  };
+  var np = el("cbNewPw"); if(np) np.onclick = function(){
+    var a = el("cbNpw").value, b = el("cbNpw2").value;
+    if(a.length < 12){ setMsg(tr("비밀번호는 12자 이상이어야 해요","Password must be 12+ characters")); return; }
+    if(a !== b){ setMsg(tr("비밀번호 확인이 달라요","Passwords don't match")); return; }
+    updatePassword(a).then(function(){ ui.mode = "login"; setMsg(tr("새 비밀번호를 저장했어요","Password updated")); render(); }).catch(function(e){ setMsg(errText(e)); });
+  };
   var pv = el("cbPreview"); if(pv) pv.onclick = doPreview;
   var pe = el("cbPending"); if(pe) pe.onclick = loadPending;
   var rm = el("cbRemote"); if(rm) rm.onclick = loadRemoteDay;
@@ -585,12 +674,12 @@ function renderResume(){
 
 function loadPending(){
   var box = el("cbPendingBox");
-  api("POST", "/rpc/list_my_pending_events", {}).then(function(rows){
+  fetchLinks().catch(function(){}).then(function(){ return api("POST", "/rpc/list_my_pending_events", {}); }).then(function(rows){
     if(!rows || !rows.length){ box.innerHTML = '<div class="meta" style="padding:6px 12px">'+tr("대기 중인 요청이 없어요","No pending requests")+'</div>'; return; }
     box.innerHTML = rows.map(function(r){
       var dup = r.duplicate_event_id || r.duplicate_pending_count>0;
       return '<div class="li" data-pid="'+esc(r.id)+'"><div class="grow"><div class="name">'+esc(fmtKst(r.occurred_at))+' · '+esc(payloadText(r.kind, r.payload))+'</div>'+
-        '<div class="meta">'+(r.status==="expired"?tr("만료됨","Expired"):tr("승인 대기","Pending"))+(dup?' · <b>'+tr("중복 후보","Possible duplicate")+'</b>':'')+'</div></div>'+
+        '<div class="meta">'+esc(agentName(r.agent_id, r.client_key))+' · '+(r.status==="expired"?tr("만료됨","Expired"):tr("승인 대기","Pending"))+(dup?' · <b>'+tr("중복 후보","Possible duplicate")+'</b>':'')+'</div></div>'+
         (r.status==="pending" ? '<button class="btn ghost cbApprove" style="width:auto" data-id="'+esc(r.id)+'">'+tr("승인","Approve")+'</button><button class="btn ghost cbReject" style="width:auto" data-id="'+esc(r.id)+'">'+tr("거절","Reject")+'</button>' : '')+'</div>';
     }).join("");
     Array.prototype.forEach.call(box.querySelectorAll(".cbApprove"), function(b){ b.onclick = function(){ decide("approve_pending_event", b.dataset.id); }; });
@@ -629,13 +718,26 @@ function loadRemoteDay(){
     }).join("") : '<div class="meta" style="padding:6px 12px">'+tr("공유된 기록이 없어요","No shared records")+'</div>';
   }).catch(function(e){ setMsg(errText(e)); });
 }
-var agentLabels = {};
-function agentName(id){ return agentLabels[id] || (String(id||"").slice(0,8)+"…"); }
+var agentLabels = {}, clientLabels = {};
+function agentName(id, clientKey){
+  if(clientKey) return clientLabels[clientKey] || tr("AI 앱","AI app");
+  return agentLabels[id] || (String(id||"").slice(0,8)+"…");
+}
+/* 연결된 AI: 예전 방식(AI 전용 계정) + 본인 계정 연결(client). 옛 DB면 예전 방식만. */
 function fetchLinks(){
   var s = getSession();
-  return api("GET", "/diary_agent_links?select=agent_id,label,scopes,expires_at,revoked_at,auto_write&owner_id=eq."+encodeURIComponent(s.user_id)+"&order=created_at.asc").then(function(rows){
-    (rows||[]).forEach(function(r){ if(r.label) agentLabels[r.agent_id] = r.label; });
-    return rows || [];
+  return api("POST", "/rpc/list_my_ai_links", {}).then(function(rows){
+    return (rows||[]).map(function(r){
+      if(r.link_type==="client"){ if(r.label) clientLabels[r.link_id] = r.label; }
+      else if(r.label) agentLabels[r.link_id] = r.label;
+      return r;
+    });
+  }, function(e){
+    if(e.status!==404) throw e;
+    return api("GET", "/diary_agent_links?select=agent_id,label,scopes,created_at,expires_at,revoked_at,auto_write&owner_id=eq."+encodeURIComponent(s.user_id)+"&order=created_at.asc").then(function(rows){
+      return (rows||[]).map(function(r){ if(r.label) agentLabels[r.agent_id] = r.label;
+        return {link_type:"agent_account", link_id:r.agent_id, label:r.label, auto_write:r.auto_write, created_at:r.created_at, expires_at:r.expires_at, revoked_at:r.revoked_at}; });
+    });
   });
 }
 function loadLinks(){
@@ -643,21 +745,27 @@ function loadLinks(){
   fetchLinks().then(function(rows){
     box.innerHTML = rows.length ? rows.map(function(r){
       var active = !r.revoked_at && Date.parse(r.expires_at) > Date.now();
-      return '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="grow"><div class="name">'+esc(agentName(r.agent_id))+'</div><div class="meta">'+
-        (active ? tr("만료","Expires")+' '+esc(fmtKst(r.expires_at))+' · '+(r.auto_write?'<b>'+tr("바로 기록 켜짐","Direct record ON")+'</b>':tr("승인 후 기록","Approve first")) : (r.revoked_at?tr("폐기됨","Revoked"):tr("만료됨","Expired")))+'</div></div>'+
-        (active ? '<button class="btn ghost cbAuto" style="width:auto" data-id="'+esc(r.agent_id)+'" data-on="'+(r.auto_write?"1":"0")+'">'+(r.auto_write?tr("바로 기록 끄기","Turn off direct"):tr("바로 기록 켜기","Turn on direct"))+'</button>'+
-                  '<button class="btn danger cbRevoke" style="width:auto" data-id="'+esc(r.agent_id)+'">'+tr("연결 폐기","Revoke")+'</button>' : '')+'</div>';
-    }).join("") : '<div class="meta" style="padding:6px 12px">'+tr("연결된 에이전트가 없어요","No agent links")+'</div>';
+      var name = r.label || (r.link_type==="client" ? tr("AI 앱","AI app") : String(r.link_id).slice(0,8)+"…");
+      var d = ' data-type="'+esc(r.link_type)+'" data-id="'+esc(r.link_id)+'" data-name="'+esc(name)+'"';
+      return '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="grow"><div class="name">'+esc(name)+'</div><div class="meta">'+
+        (active ? tr("만료","Expires")+' '+esc(fmtKst(r.expires_at))+' · '+(r.auto_write?'<b>'+tr("바로 기록 켜짐","Direct record ON")+'</b>':tr("승인 후 기록","Approve first"))
+                : (r.revoked_at?tr("폐기됨 — 다시 쓰려면 AI 앱에서 다시 연결","Revoked — reconnect from the AI app"):tr("만료됨 — AI 앱에서 다시 연결","Expired — reconnect from the AI app")))+'</div></div>'+
+        (active ? '<button class="btn ghost cbAuto" style="width:auto"'+d+' data-on="'+(r.auto_write?"1":"0")+'">'+(r.auto_write?tr("바로 기록 끄기","Turn off direct"):tr("바로 기록 켜기","Turn on direct"))+'</button>'+
+                  '<button class="btn danger cbRevoke" style="width:auto"'+d+'>'+tr("연결 폐기","Revoke")+'</button>' : '')+'</div>';
+    }).join("") : '<div class="meta" style="padding:6px 12px">'+tr("연결된 AI가 없어요. AI 앱(Claude·ChatGPT 등)에서 약효일지 연결을 추가하고 내 계정으로 승인하세요.","No AI linked yet. Add the Yakhyo connector in your AI app and approve with your account.")+'</div>';
     Array.prototype.forEach.call(box.querySelectorAll(".cbRevoke"), function(b){ b.onclick = function(){
-      if(!confirm(tr("이 에이전트 연결을 폐기할까요? 즉시 접근이 막혀요.","Revoke this agent link? Access stops immediately."))) return;
-      api("POST", "/rpc/revoke_agent_link", {p_agent_id:b.dataset.id}).then(function(){ setMsg(tr("연결을 폐기했어요","Link revoked")); loadLinks(); }).catch(function(e){ setMsg(errText(e)); });
+      if(!confirm(tr(b.dataset.name+" 연결을 폐기할까요? 즉시 접근이 막혀요.","Revoke "+b.dataset.name+"? Access stops immediately."))) return;
+      var call = b.dataset.type==="client" ? api("POST", "/rpc/revoke_client_link", {p_client_id:b.dataset.id}) : api("POST", "/rpc/revoke_agent_link", {p_agent_id:b.dataset.id});
+      call.then(function(){ setMsg(tr("연결을 폐기했어요","Link revoked")); loadLinks(); }).catch(function(e){ setMsg(errText(e)); });
     }; });
     Array.prototype.forEach.call(box.querySelectorAll(".cbAuto"), function(b){ b.onclick = function(){
-      var turnOn = b.dataset.on!=="1", name = agentName(b.dataset.id);
+      var turnOn = b.dataset.on!=="1", name = b.dataset.name;
       if(turnOn && !confirm(tr(
         name+"에 '바로 기록'을 켤까요?\n\n· 이 AI의 요청이 승인 없이 바로 기록됩니다(복용 포함).\n· 다음은 자동으로 승인 대기로 보냅니다: 24시간보다 오래되거나 미래인 시각, 용량 없음·1000mg 초과, 같은 기록, 가까운 시각의 비슷한 기록(같은 약 30분·상태 10분), 1시간 20건 초과.\n· 바로 기록된 것은 24시간 안에 ⑥에서 취소할 수 있어요.\n· AI가 잘못 알아들은 내용도 그대로 들어갈 수 있어요.",
         "Turn on direct recording for "+name+"?\n\nIts requests (including medications) will be recorded without approval, except: times older than 24h or in the future, missing dose or >1000 mg, duplicates, similar records close in time, >20/hour — those still wait for approval. You can undo direct records within 24 hours in ⑥."))) return;
-      api("POST", "/rpc/set_agent_auto_write", {p_agent_id:b.dataset.id, p_on:turnOn}).then(function(v){
+      var call = b.dataset.type==="client" ? api("POST", "/rpc/set_client_auto_write", {p_client_id:b.dataset.id, p_on:turnOn})
+                                           : api("POST", "/rpc/set_agent_auto_write", {p_agent_id:b.dataset.id, p_on:turnOn});
+      call.then(function(v){
         setMsg(v ? tr(name+": 바로 기록을 켰어요","Direct recording on") : tr(name+": 바로 기록을 껐어요(승인 후 기록)","Direct recording off")); loadLinks();
       }).catch(function(e){ setMsg(errText(e)); });
     }; });
@@ -680,7 +788,7 @@ function loadAutoEvents(){
   fetchLinks().catch(function(){}).then(function(){ return api("POST", "/rpc/list_my_auto_events", {}); }).then(function(rows){
     box.innerHTML = (rows && rows.length) ? rows.map(function(r){
       return '<div class="li"><div class="grow"><div class="name">'+esc(fmtKst(r.occurred_at))+' · '+esc(payloadText(r.kind, r.payload))+'</div><div class="meta">'+
-        esc(agentName(r.agent_id))+' · '+tr("취소 가능","Undo until")+' '+esc(fmtKst(r.undo_until))+'</div></div>'+
+        esc(agentName(r.agent_id, r.client_key))+' · '+tr("취소 가능","Undo until")+' '+esc(fmtKst(r.undo_until))+'</div></div>'+
         '<button class="btn danger cbUndo" style="width:auto" data-id="'+esc(r.event_id)+'">'+tr("취소","Undo")+'</button></div>';
     }).join("") : '<div class="meta" style="padding:6px 12px">'+tr("최근 24시간 바로 기록된 것이 없어요","Nothing recorded directly in the last 24 hours")+'</div>';
     Array.prototype.forEach.call(box.querySelectorAll(".cbUndo"), function(b){ b.onclick = function(){
@@ -770,5 +878,17 @@ window.CloudBridge = {
   remoteToLocal:remoteToLocal, classifyRemote:classifyRemote, importLocalEvents:importLocalEvents, undoImport:undoImport, IMPORT_BACKUP_KEY:IMPORT_BACKUP_KEY,
   render:render, _ui:ui
 };
-try{ if(document.readyState==="loading") document.addEventListener("DOMContentLoaded", render); else render(); }catch(e){}
+function boot(){
+  try{
+    var r = configured() ? consumeAuthRedirect() : null;
+    if(r){
+      localStorage.setItem(ENABLED_KEY, "1");
+      if(r.error) ui.msg = tr("메일 링크를 처리하지 못했어요: ","Could not use the email link: ")+r.error;
+      else if(r.type==="recovery"){ ui.mode = "newpw"; ui.msg = tr("새 비밀번호를 정하세요(설정 → 클라우드).","Set a new password (Settings → Cloud)."); }
+      else ui.msg = tr("이메일 인증이 끝나 로그인됐어요","Email confirmed and signed in");
+    }
+  }catch(e){}
+  render();
+}
+try{ if(document.readyState==="loading") document.addEventListener("DOMContentLoaded", boot); else boot(); }catch(e){}
 })();

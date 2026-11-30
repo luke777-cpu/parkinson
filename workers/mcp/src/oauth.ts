@@ -2,7 +2,8 @@
 //   GET /.well-known/oauth-protected-resource[/mcp]  — RFC 9728 보호 리소스 메타데이터
 //   GET /.well-known/oauth-authorization-server       — 구 사양 클라이언트용: Supabase 발견 문서 전달
 //   GET /oauth/consent                                 — 동의 화면(Supabase가 authorization_id와 함께 보냄)
-// 동의 화면은 "연결된 에이전트 계정"으로 로그인한 경우에만 승인을 허용한다(사용자 본인 계정 거부).
+// 동의 화면: 약효일지 회원 본인 계정으로 로그인 → 승인하면 (회원, 이 AI의 OAuth client) 연결을 만든다(connect_client).
+// 예전 방식의 AI 전용 계정으로 로그인해도 동작한다. 폐기된 AI 전용 계정은 승인 불가(거부만).
 // 토큰·비밀번호는 페이지 메모리에만 두고 저장하지 않는다. 승인/거부 후 임시 세션은 로그아웃한다.
 import { issuerOf } from "./auth.js";
 
@@ -117,9 +118,9 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
 <body><main>
 <h1 id="title">AI 연결 승인</h1>
 <section id="s-login">
-  <p>AI 앱이 기록에 연결하려고 합니다. 이 AI에 배정한 <b>AI 전용 계정</b>으로 로그인하세요.<br><span class="muted">본인(기록 주인) 계정으로는 승인할 수 없습니다.</span></p>
+  <p>AI 앱이 약효일지 기록에 연결하려고 합니다. <b>약효일지 계정</b>으로 로그인하세요.<br><span class="muted">예전에 받은 AI 전용 계정이 있으면 그 계정으로도 됩니다.</span></p>
   <form id="f-login" novalidate>
-    <label for="email">AI 전용 계정 이메일</label>
+    <label for="email">약효일지 계정 이메일</label>
     <input id="email" type="email" autocomplete="username" required>
     <label for="pw">비밀번호</label>
     <input id="pw" type="password" autocomplete="current-password" required>
@@ -140,7 +141,7 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
     <li>복용·상태·생활 기록을 <b>추가 요청</b>할 수 있습니다. 요청은 약효일지 앱에서 직접 승인해야 확정됩니다.</li>
     <li>기록을 수정하거나 지울 수 없습니다.</li>
   </ul>
-  <p class="muted">연결은 앱의 클라우드 설정에서 언제든 폐기할 수 있습니다.</p>
+  <p class="muted" id="c-autonote">처음에는 '바로 기록'이 꺼진 상태라 요청은 앱에서 승인해야 확정됩니다(앱의 연결된 AI 목록에서 켤 수 있음). 연결은 앱의 클라우드 설정에서 언제든 폐기할 수 있습니다.</p>
   <div class="row"><button class="no" id="b-deny" type="button">거부</button><button class="ok" id="b-approve" type="button">승인</button></div>
 </section>
 <section id="s-blocked" hidden>
@@ -163,7 +164,7 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
   const show = (id) => { for (const s of ["s-login", "s-consent", "s-blocked", "s-done"]) $(s).hidden = s !== id; };
   const err = (m) => { $("err").textContent = m || ""; };
   const aid = new URLSearchParams(location.search).get("authorization_id");
-  let token = null;
+  let token = null, userId = null, mode = null, detail = null, appLabel = null;
 
   if (!aid || !/^[A-Za-z0-9_-]{8,128}$/.test(aid)) { show("s-done"); $("done-msg").textContent = "잘못된 연결 요청입니다. AI 앱에서 연결을 다시 시작하세요."; return; }
 
@@ -185,6 +186,11 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
   async function decide(action) {
     err(); for (const b of ["b-approve", "b-deny", "b-deny2"]) $(b).disabled = true;
     try {
+      if (action === "approve" && mode === "member") {
+        const cid = detail && detail.client && detail.client.client_id;
+        if (!cid) throw new Error("앱 정보를 확인하지 못했습니다");
+        await api("/rest/v1/rpc/connect_client", { method: "POST", body: { p_client_id: cid, p_label: appLabel } });
+      }
       const j = await api("/auth/v1/oauth/authorizations/" + encodeURIComponent(aid) + "/consent", { method: "POST", body: { action } });
       await logout();
       show("s-done"); $("done-msg").textContent = action === "approve" ? "승인했습니다. AI 앱으로 돌아갑니다…" : "거부했습니다. AI 앱으로 돌아갑니다…";
@@ -203,19 +209,27 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
     try {
       const s = await api("/auth/v1/token?grant_type=password", { method: "POST", body: { email, password } });
       token = s.access_token; $("pw").value = "";
-      // 연결된 에이전트 계정인지 확인(사용자 본인 계정이면 승인 차단)
+      userId = s.user && s.user.id;
+      // 예전 방식 AI 전용 계정인지 확인: 살아 있으면 그대로 승인, 폐기·만료면 차단. 아니면 회원 본인 계정.
       const link = await api("/rest/v1/rpc/my_agent_link", { method: "POST", body: {} });
-      if (!Array.isArray(link) || link.length === 0) {
-        show("s-blocked");
-        $("blocked-msg").textContent = "이 계정은 연결된 AI 전용 계정이 아닙니다(본인 계정이거나 연결이 폐기·만료됨). 이 계정으로는 승인할 수 없습니다.";
-        return;
+      if (Array.isArray(link) && link.length) mode = "agent_account";
+      else {
+        const acct = userId ? await api("/rest/v1/diary_agent_links?select=agent_id&agent_id=eq." + encodeURIComponent(userId) + "&limit=1") : [];
+        if (Array.isArray(acct) && acct.length) {
+          show("s-blocked");
+          $("blocked-msg").textContent = "이 AI 전용 계정은 연결이 폐기되었거나 만료되었습니다. 약효일지 본인 계정으로 로그인하세요.";
+          return;
+        }
+        mode = "member";
       }
       const d = await api("/auth/v1/oauth/authorizations/" + encodeURIComponent(aid));
+      detail = d;
       if (d && d.redirect_url && !d.authorization_id) { await logout(); show("s-done"); $("done-msg").textContent = "이미 승인된 연결입니다. AI 앱으로 돌아갑니다…"; safeRedirect(d.redirect_url); return; }
       let host = "(알 수 없음)"; try { host = new URL(d.redirect_uri).host; } catch {}
       const hn = host.replace(/:\\d+$/, "");
       const known = KNOWN.find(([re]) => re.test(hn));
       $("c-app").textContent = known ? known[1] : "알 수 없는 앱";
+      appLabel = known ? known[1] : ((d.client && d.client.client_name) || "AI 앱").slice(0, 40);
       $("c-client").textContent = (d.client && d.client.client_name) || "(이름 없음)";
       $("c-host").textContent = host;
       $("c-user").textContent = (d.user && d.user.email) || email;

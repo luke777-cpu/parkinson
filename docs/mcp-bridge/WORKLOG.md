@@ -153,3 +153,17 @@
 - 앱: ④ 연결에 이름·"바로 기록 켜기/끄기"(켤 때 위험·한도 안내), ⑥ 바로 기록 목록·취소(서버와 이 기기 함께 삭제),
   로그인 상태에서 화면을 열거나 돌아오면 AI 기록 자동 받아오기(5분 간격) + 승인 대기 건수 안내. 처리방침 문구 갱신.
 - 시험: pgTAP 40+17+33, Data API 11, Worker 60, 통합 4, 앱 통합 67, Chrome 27, OAuth E2E 27 — 전부 통과.
+
+## 13. 회원 운영 준비 (2026-11-30) — 사용자 결정: 가족·지인 초대제, Supabase Pro, AI는 회원 본인 계정으로 승인
+- DB `20261130000000_diary_members.sql`
+  - `diary_client_links`(회원, OAuth client): 동의 화면에서 회원 직접 로그인 세션으로 `connect_client` → 그 AI의 OAuth 토큰(본인 sub + client_id)이
+    살아 있는 연결일 때만 에이전트 권한(조회·요청·바로 기록). 사용자 권한(승인·가져오기·연결 관리)은 여전히 불가.
+    `diary_is_agent()` = AI 전용 계정 OR OAuth 토큰, `diary_agent_owner()`·`diary_auto_write_on()` 확장, 요청에 `client_key`(AI별 분리, 같은 request_id 허용).
+    `my_principal`(Worker), `list_my_ai_links`·`set_client_auto_write`·`revoke_client_link`(앱), 목록 함수에 client 표시.
+  - 초대 가입: `diary_invites`(코드 해시)·`diary_invite_uses`(동의 버전 기록)·`diary_signup_allow`(관리자 생성 계정 허용),
+    Auth 훅 `diary_before_user_created`(코드·동의 확인), 관리자 전용 `diary_admin_create_invite(note, uses, days)`.
+- Worker: `my_principal`로 연결 확인(옛 DB면 `my_agent_link`). 동의 화면: 약효일지 계정으로 로그인 → 회원이면 승인 시 `connect_client`, 예전 AI 전용 계정도 동작, 폐기된 AI 계정은 차단.
+- 앱: 초대 코드 가입(건강정보 동의 필수)·비밀번호 찾기·메일 링크 처리(재설정·인증), ④ 연결된 AI(본인 계정 연결 + 예전 방식) 바로 기록·폐기, 요청·바로 기록 목록에 AI 이름. 운영 빌드는 `stage: "prod"` 설정으로 문구 전환.
+- 처리방침: 초대제·민감정보 별도 동의·OAuth 연결 설명.
+- 시험: pgTAP 40+17+33+38, Data API 11, Worker 61, 통합 4, 앱 통합 84, Chrome 27, OAuth E2E 36 — 전부 통과.
+- 운영 전 확인: Supabase 기본 메일은 팀원에게만 발송 → 가족 가입·비밀번호 재설정에는 사용자 SMTP 필요(또는 메일 인증 끄기).

@@ -145,11 +145,25 @@ try {
   const rtj = await rt.json();
   ok(rt.status === 200 && rtj.access_token && rtj.refresh_token !== pA.st.tokens.refresh_token, "refresh_token 갱신·회전");
 
-  console.log("6) 사용자 본인 계정으로 동의 시도 → 차단");
-  const pU = makeProvider("https://claude.ai/api/mcp/auth_callback", user, { clientName: "Claude", shot: "consent-owner-blocked" });
+  console.log("6) 회원 본인 계정으로 동의(새 방식) → AI 전용 계정 없이 연결");
+  const pU = makeProvider("https://claude.ai/api/mcp/auth_callback", user, { clientName: "Claude", shot: "consent-member" });
   const U = await connectWithOAuth(pU);
-  ok(pU.st.view.blocked && !pU.st.view.consent, "본인 계정: 승인 버튼 없이 차단 안내");
-  ok(!U.authorized && pU.st.codeCapture?.searchParams.get("error") === "access_denied", `거부로 돌아가 토큰 없음 ${pU.st.codeCapture} ${pU.st.view.err}`);
+  ok(pU.st.view.consent && pU.st.view.app === "Claude", "본인 계정: 동의 화면(Claude)");
+  ok(U.authorized, "본인 계정 토큰으로 MCP 연결");
+  const uc = JSON.parse(Buffer.from(pU.st.tokens.access_token.split(".")[1], "base64url"));
+  ok(uc.sub === uid && uc.client_id === pU.st.client.client_id, "토큰 = 회원 본인 + client_id");
+  ok(sql(`select label from public.diary_client_links where owner_id='${uid}' and client_id='${pU.st.client.client_id}'`) === "Claude", "client 연결 생성(이름 Claude)");
+  ok((await call(U.client, "get_daily_log", { date: "2026-11-21" })).data.count === 1, "본인 기록 조회(승인된 1건)");
+  const mreq = { request_id: randomUUID(), occurred_at: "2026-11-21T09:30:00+09:00", source_tz: "Asia/Seoul", state: "on" };
+  const m1 = await call(U.client, "add_state", mreq);
+  ok(!m1.isError && m1.data.status === "pending", "본인 계정 AI: 추가 요청 = 승인 대기");
+  ok((await rpc(pU.st.tokens.access_token, "approve_pending_event", { p_pending_id: m1.data.pending_id })).status >= 400, "AI가 든 본인 토큰으로는 승인 불가");
+  ok((await rpc(userTok, "approve_pending_event", { p_pending_id: m1.data.pending_id })).status === 200, "회원 직접 세션 승인");
+  ok((await call(U.client, "get_daily_log", { date: "2026-11-21" })).data.count === 2, "승인 후 2건");
+  ok((await rpc(userTok, "revoke_client_link", { p_client_id: pU.st.client.client_id })).status === 200, "회원이 이 AI 연결 폐기");
+  let mBlocked = false;
+  try { await U.client.callTool({ name: "get_daily_log", arguments: { date: "2026-11-21" } }); } catch (e) { mBlocked = /403|Forbidden/.test(String(e?.message || e)); }
+  ok(mBlocked, "폐기 후 MCP 403");
 
   console.log("7) 알 수 없는 앱 경고");
   const pX = makeProvider("https://unknown-app.example/cb", agent, { clientName: "ChatGPT", shot: "consent-unknown", action: "deny" });

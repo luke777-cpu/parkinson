@@ -8,6 +8,8 @@ const dir = process.env.LOCAL_STACK_DIR || "/tmp/yakhyo-mcp-local";
 const cfg = JSON.parse(readFileSync(`${dir}/stack.json`, "utf8"));
 
 export async function adminCreateUser(email, password) {
+  // 가입 훅(초대제)을 통과하도록 관리자 생성 계정은 허용 목록에 먼저 넣는다
+  sql(`insert into public.diary_signup_allow(email) values ('${String(email).toLowerCase().replace(/'/g, "''")}') on conflict do nothing`);
   const r = await fetch(`${cfg.url}/auth/v1/admin/users`, {
     method: "POST",
     headers: { apikey: cfg.secretKey, "content-type": "application/json" },

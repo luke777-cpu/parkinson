@@ -27,7 +27,7 @@ async function token(o: { sub?: string; iss?: string; aud?: string; role?: strin
 }
 
 interface Call { path: string; body: unknown }
-function fakeSupabase(opts: { link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean } = {}) {
+function fakeSupabase(opts: { link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean } = {}) {
   const calls: Call[] = [];
   let left429 = opts.status429 ?? 0;
   const pending = new Map<string, { id: string; hash: string }>();
@@ -38,6 +38,10 @@ function fakeSupabase(opts: { link?: boolean; pendingConflict?: boolean; events?
     expect(new Headers(init?.headers).get("authorization")).toMatch(/^Bearer /);
     expect(new Headers(init?.headers).get("apikey")).toBe(env.SUPABASE_PUBLISHABLE_KEY);
     if (left429-- > 0) return new Response("{}", { status: 429, headers: { "retry-after": "0" } });
+    if (u.pathname.endsWith("/rpc/my_principal")) {
+      if (opts.noPrincipal) return Response.json({ code: "PGRST202", message: "Could not find the function" }, { status: 404 });
+      return Response.json(opts.link === false ? [] : [{ kind: "client", owner_id: OWNER, scopes: ["read", "request_write"], expires_at: "2099-01-01T00:00:00Z", label: "Claude", auto_write: false }]);
+    }
     if (u.pathname.endsWith("/rpc/my_agent_link")) {
       return Response.json(opts.link === false ? [] : [{ owner_id: OWNER, scopes: ["read", "request_write"], expires_at: "2099-01-01T00:00:00Z" }]);
     }
@@ -201,6 +205,12 @@ describe("추가 요청 도구", () => {
     const r = parseResult((await post(toolCall("add_medication", { ...base, drug: "가상약" }), { fake: fakeSupabase() })).json);
     expect(r.data.auto_reason).toBeUndefined();
     expect(r.data.message).toMatch(/^승인 대기 중/);
+  });
+  it("DB에 my_principal이 없으면 my_agent_link로 연결 확인", async () => {
+    const fake = fakeSupabase({ noPrincipal: true });
+    const r = await post(toolCall("get_daily_log", { date: "2026-11-21" }), { fake });
+    expect(r.res.status).toBe(200);
+    expect(fake.calls.map((c) => c.path.split("/").pop())).toEqual(expect.arrayContaining(["my_principal", "my_agent_link"]));
   });
   it("DB에 새 함수가 없으면 기존 승인 대기 함수로", async () => {
     const fake = fakeSupabase({ noAgentFn: true });
