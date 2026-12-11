@@ -56,8 +56,8 @@ async function until(fn, ms=5000){ const t0=Date.now(); while(Date.now()-t0<ms){
   w.document.getElementById("cbPw").value=pw;
   w.document.getElementById("cbLogin").click();
   ok(await until(()=>!!w.document.getElementById("cbPreview")), "로그인 후 기능 표시");
-  ok(!!w.sessionStorage.getItem(CB.SESSION_KEY), "세션은 sessionStorage(이 탭)에만");
-  ok(!Object.keys(w.localStorage).some(k=>/session|token/i.test(k)) && !w.localStorage.getItem(KEY).includes("access_token"), "localStorage·원본에 토큰 없음");
+  ok(!!w.localStorage.getItem(CB.SESSION_KEY) && !w.sessionStorage.getItem(CB.SESSION_KEY), "로그인 유지(기본): 세션은 기기 저장소의 세션 키에만");
+  ok(Object.keys(w.localStorage).filter(k=>/session|token/i.test(k)).every(k=>k===CB.SESSION_KEY) && !w.localStorage.getItem(KEY).includes("access_token"), "기록 원본에는 토큰 없음");
 
   console.log("== 미리보기 ==");
   w.document.getElementById("cbFrom").value="2026-11-11"; w.document.getElementById("cbTo").value="2026-11-12";
@@ -258,7 +258,7 @@ async function until(fn, ms=5000){ const t0=Date.now(); while(Date.now()-t0<ms){
 
   console.log("== 로그아웃 ==");
   w.document.getElementById("cbLogout").click(); await tick(150);
-  ok(!w.sessionStorage.getItem(CB.SESSION_KEY), "로그아웃 시 세션 삭제");
+  ok(!w.sessionStorage.getItem(CB.SESSION_KEY) && !w.localStorage.getItem(CB.SESSION_KEY), "로그아웃 시 세션 삭제(탭·기기 모두)");
   ok(rawUnchanged(), "전 과정에서 yakhyo_log_v1 원문 불변");
 
   console.log(`\nRESULT: ${pass} passed, ${fail} failed`);

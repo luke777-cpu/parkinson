@@ -17,7 +17,7 @@ const problems = checkProdValues({ supabaseUrl: url, publishableKey: key });
 if (problems.length) { console.error("멈춤:\n - " + problems.join("\n - ")); process.exit(1); }
 if (out === ROOT || out.startsWith(ROOT + "/")) { console.error("멈춤: 출력 폴더는 저장소 밖이어야 합니다(실수 게시 방지)."); process.exit(1); }
 
-const FILES = ["index.html", "cloud-bridge.js", "privacy.html", "manifest.json", "drug-dictionary.json",
+const FILES = ["index.html", "cloud-bridge.js", "manifest.json", "drug-dictionary.json",
   "analysis-candidates.js", "analysis-clinical.js", "analysis-coverage.js", "analysis-threshold.js", "analysis-validation.js",
   "phs-engine.js", "phs-report.js", "shared-profile.js", "simulation-drugmodel.js",
   "icon-192.png", "icon-192-maskable.png", "icon-512.png", "icon-512-maskable.png",
@@ -27,6 +27,9 @@ for (const f of FILES) {
   if (!existsSync(join(ROOT, f))) { console.error("멈춤: 원본 파일 없음 " + f); process.exit(1); }
   copyFileSync(join(ROOT, f), join(out, f));
 }
+
+// 처리방침: 회원판 전용(동의서 문서에서 옮긴 것) → privacy.html
+copyFileSync(join(ROOT, "tools/prod/members-privacy.html"), join(out, "privacy.html"));
 
 // index.html: 저장 공간 분리(접두사), 제목·띠, 서비스워커 끄기
 let html = readFileSync(join(ROOT, "index.html"), "utf8");
@@ -55,6 +58,18 @@ must(html.includes(SW), "서비스워커 등록");
 html = html.replace(SW, "/* 클라우드 회원판: 서비스워커(오프라인 캐시) 미사용 — 라이브 앱 캐시와 섞이지 않게 */");
 must(/<body[^>]*>/.test(html), "body");
 html = html.replace(/<body[^>]*>/, (m) => m + `\n<div style="position:sticky;top:0;z-index:9999;background:#0f766e;color:#fff;text-align:center;font:600 13px system-ui;padding:6px 8px">약효일지 회원판 · 초대받은 분 전용 · 라이브 약효일지와 기록이 분리돼 있어요</div>`);
+// 회원판에는 '시험' 문구를 남기지 않는다(운영 서버에 실제 기록이 있음)
+const WORDING = [
+  ["<div class=\"section-label\">클라우드 연동 (시험) · Cloud (beta)</div>", "<div class=\"section-label\">클라우드 연동 · Cloud</div>"],
+  ["MCP 브리지 B단계: 클라우드 연동(시험)", "MCP 브리지: 클라우드 연동(회원판)"],
+  ["'클라우드 연동(시험)'", "'클라우드 연동'"],
+  ["시험 서버(Supabase)", "약효일지 서버(Supabase, 서울)"],
+  ["'Cloud sync (beta)'", "'Cloud sync'"],
+  ["a test server (Supabase)", "the Yakhyo server (Supabase, Seoul)"],
+];
+for (const [a, b] of WORDING) { must(html.includes(a), "문구 \"" + a + "\""); html = html.split(a).join(b); }
+const left = html.match(/[^\n]{0,40}(시험 서버|클라우드 연동 ?\(시험\)|Cloud sync \(beta\))[^\n]{0,40}/);
+if (left) { console.error("멈춤: 회원판 index.html에 시험 문구가 남음: " + left[0]); process.exit(1); }
 writeFileSync(join(out, "index.html"), html);
 
 // manifest: 다른 앱으로 설치되게

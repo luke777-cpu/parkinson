@@ -195,3 +195,21 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 3. `npx wrangler deploy --env staging` (로그인이 필요하면 예전처럼 "Edit Cloudflare Workers" API 토큰을 숨김 입력)
 4. 확인: 브라우저에서 `https://yakhyo-mcp-staging.luke777-cpu.workers.dev/healthz` → `{"ok":true}`. AI를 새로 연결할 때 동의 화면에 "해외에 있을 수 있습니다" 문장이 보이면 끝.
 5. 되돌리기: `npx wrangler deployments list --env staging` → `npx wrangler rollback <VERSION_ID> --env staging`.
+
+## 11. 4단계 회원판 공개와 첫 초대 (2026-12-12 준비, 브랜치 claude/project-thread-q6k4fw)
+
+준비한 것(되돌릴 수 있음, 아직 게시·배포 안 함):
+- `cloud-bridge.js` 로그인 유지: 로그인 화면에 '이 기기에서 로그인 유지'(기본 켬). 켜면 세션을 localStorage(회원판은 `members:` 접두사)에, 끄면 예전처럼 sessionStorage(이 탭)에. 로그아웃·탈퇴·끄기는 두 곳 모두 지움. 다른 탭이 먼저 토큰을 갱신했으면 그 세션을 쓰고, 갱신 중 네트워크가 끊기면 세션을 지우지 않음(4xx일 때만 지움). 단위 시험 H 묶음 추가, 83개 통과. 통합 시험 기대값도 바꿈(로컬 스택에서만 돌아감).
+  참고: luke777-cpu.github.io는 형의 다른 GitHub Pages 사이트와 같은 출처라, 그 사이트 코드도 이 저장소를 읽을 수 있다(형 코드뿐).
+- 회원판 문구: `cloud-bridge.js`의 켜기 확인·업로드 확인 문구를 stage=prod면 '시험' 없이. `build-members.mjs`가 index.html의 '클라우드 연동(시험)'·'시험 서버(Supabase)'를 회원판 문구로 바꾸고, 남으면 멈춤.
+- 회원판 처리방침: `tools/prod/members-privacy.html`(동의서 문서 rev 23, 근거 문단 뺌) → 묶음의 privacy.html.
+- 운영 Worker: `check-worker-config.mjs` 통과, `npm run deploy:prod:dry` 빌드 성공, Worker 시험 61개 통과.
+
+형 승인 뒤 순서:
+1. 회원판 게시: `node tools/prod/build-members.mjs --out /tmp/members --supabase-url https://hvfqujnazjlofjcxbeft.supabase.co --publishable-key sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA` → main `members/`에 Contents API로 파일마다 8초 간격 PUT → 서버 blob sha = 로컬 sha 대조, Pages 빌드 built 확인. 라이브 루트·sw.js는 건드리지 않음.
+2. 운영 Worker 배포(형 PC): `git fetch origin && git checkout claude/project-thread-q6k4fw && git pull` → `cd workers/mcp && npm ci` → `npm run deploy:prod` → `https://yakhyo-mcp.luke777-cpu.workers.dev/healthz`가 `{"ok":true}`.
+3. 대시보드(형): Authentication → URL Configuration → Site URL을 `https://yakhyo-mcp.luke777-cpu.workers.dev`로, Redirect URLs에 `https://luke777-cpu.github.io/parkinson/members/**` 추가. 동의 화면이 운영 Worker에서 열리게 됨. 이미 연결된 AI(피클 등)는 staging Worker로 계속 쓰고, 토큰 갱신은 동의 화면을 거치지 않음.
+4. 확인: 형이 AI 하나를 `https://yakhyo-mcp.luke777-cpu.workers.dev/mcp`로 연결 → 동의 화면 이름이 '약효일지'(시험 표시 없음)인지.
+5. 초대 코드: 한 사람당 `select public.diary_admin_create_invite('별칭', 1, 14);` (코드는 한 번만 보임, 별칭에 이름·건강정보 넣지 않기). 코드는 메모·저장소·기억에 남기지 않는다.
+6. 안내 메일: 형 Gmail에서 형이 확인하고 보냄.
+7. 되돌리기: 회원판은 main `members/` 폴더 삭제 커밋, Worker는 `npx wrangler rollback <VERSION_ID> --env production`, Site URL은 staging Worker 주소로.

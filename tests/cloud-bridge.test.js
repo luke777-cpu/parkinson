@@ -227,6 +227,70 @@ const VIRTUAL=[
     ok(!u2.ok && u2.reason==="BACKUP_CORRUPT" && w.localStorage.getItem(KEY)===raw0, "손상된 백업이면 되돌리지 않음");
   }
 
+  console.log("== H. 로그인 유지(앱을 다시 열어도 로그인) ==");
+  {
+    const mkFetch=(w, opts={})=>{ w._calls=[]; w.fetch=(url, init)=>{
+      w._calls.push(String(url));
+      if(opts.offline) return Promise.reject(new TypeError("offline"));
+      const ok200=(j)=>Promise.resolve({ok:true,status:200,json:async()=>j,text:async()=>JSON.stringify(j)});
+      if(/grant_type=password/.test(url)) return ok200({access_token:"AT1",refresh_token:"RT1",expires_at:Math.floor(Date.now()/1000)+3600,user:{id:"00000000-0000-4000-8000-000000000001",email:"m@example.test"}});
+      if(/grant_type=refresh_token/.test(url)){
+        if(opts.refreshFail) return Promise.resolve({ok:false,status:400,json:async()=>({msg:"Invalid Refresh Token: Already Used"}),text:async()=>""});
+        return ok200({access_token:"AT2",refresh_token:"RT2",expires_at:Math.floor(Date.now()/1000)+3600,user:{id:"00000000-0000-4000-8000-000000000001",email:"m@example.test"}});
+      }
+      return ok200([]);
+    }; };
+    const login=async(w, remember)=>{
+      w.CLOUD_BRIDGE_NO_AUTOSYNC=true;
+      w.YAKHYO_CLOUD_CONFIG={supabaseUrl:"https://staging.example.test", publishableKey:"sb_publishable_test", stage:"prod"};
+      w.localStorage.setItem("yakhyo_cloud_enabled_v1","1"); w.CloudBridge.render();
+      const cb=w.document.getElementById("cbRemember");
+      ok(!!cb && cb.checked===true, "로그인 화면에 '로그인 유지' 체크(기본 켬)");
+      if(remember===false) cb.checked=false;
+      w.document.getElementById("cbEmail").value="m@example.test"; w.document.getElementById("cbPw").value="x".repeat(12);
+      w.document.getElementById("cbLogin").click();
+      await new Promise(r=>setTimeout(r,60));
+    };
+    const SK="yakhyo_cloud_session_v1";
+    // 1) 기본: 기기에 유지 → 새로 연 창에서도 로그인됨, 네트워크 없이
+    const w=newWindow(); seed(w, VIRTUAL); mkFetch(w);
+    await login(w, true);
+    ok(!!w.localStorage.getItem(SK) && !w.sessionStorage.getItem(SK), "로그인 유지: 세션을 기기 저장소에 둠");
+    const w2=newWindow(); seed(w2, VIRTUAL); mkFetch(w2, {offline:true});
+    for(const k of Object.keys(w.localStorage)) w2.localStorage.setItem(k, w.localStorage.getItem(k));
+    w2.CLOUD_BRIDGE_NO_AUTOSYNC=true; w2.YAKHYO_CLOUD_CONFIG={supabaseUrl:"https://staging.example.test", publishableKey:"sb_publishable_test", stage:"prod"};
+    w2.CloudBridge.render();
+    ok(w2.document.getElementById("cbLogout") && w2.document.getElementById("cloudBridgeCard").textContent.includes("m@example.test"), "앱을 다시 열어도 로그인 상태(비밀번호 다시 안 넣음)");
+    ok(w2._calls.length===0, "다시 열 때 네트워크 호출 0건");
+    // 2) 로그아웃하면 두 저장소 모두 지움
+    w2.document.getElementById("cbLogout").click(); await new Promise(r=>setTimeout(r,30));
+    ok(!w2.localStorage.getItem(SK) && !w2.sessionStorage.getItem(SK), "로그아웃 시 기기·탭 세션 모두 삭제");
+    // 3) 유지 끔 → 이 탭에만
+    const w3=newWindow(); seed(w3, VIRTUAL); mkFetch(w3);
+    await login(w3, false);
+    ok(!!w3.sessionStorage.getItem(SK) && !w3.localStorage.getItem(SK), "유지 끔: 세션은 이 탭에만");
+    ok(w3.localStorage.getItem("yakhyo_cloud_remember_v1")==="0", "유지 끔 선택 기억");
+    w3.CloudBridge.render();
+    ok(w3.document.getElementById("cbLogout") && !w3.document.getElementById("cbRemember"), "로그인된 화면");
+    // 4) 토큰 갱신: 다른 탭이 이미 회전했으면 그 세션을 씀 / 네트워크 끊김이면 세션 유지
+    const w4=newWindow(); seed(w4, VIRTUAL); mkFetch(w4, {refreshFail:true});
+    w4.YAKHYO_CLOUD_CONFIG={supabaseUrl:"https://staging.example.test", publishableKey:"sb_publishable_test", stage:"prod"};
+    const old={access_token:"ATold",refresh_token:"RTold",expires_at:Math.floor(Date.now()/1000)-10,user_id:"u",email:"m@example.test"};
+    w4.localStorage.setItem(SK, JSON.stringify(old));
+    const realFetch=w4.fetch;
+    w4.fetch=(u,i)=>{ if(/grant_type=refresh_token/.test(u)) w4.localStorage.setItem(SK, JSON.stringify({...old, access_token:"ATnew", refresh_token:"RTnew", expires_at:Math.floor(Date.now()/1000)+3600})); return realFetch(u,i); };
+    let rows=null; try{ rows=await w4.CloudBridge._api("GET","/diary_events?select=id"); }catch(e){ rows="ERR "+e.message; }
+    ok(Array.isArray(rows) && JSON.parse(w4.localStorage.getItem(SK)).access_token==="ATnew", "다른 탭이 먼저 갱신한 세션으로 계속: "+JSON.stringify(rows));
+    const w5=newWindow(); seed(w5, VIRTUAL); mkFetch(w5, {offline:true});
+    w5.YAKHYO_CLOUD_CONFIG={supabaseUrl:"https://staging.example.test", publishableKey:"sb_publishable_test", stage:"prod"};
+    w5.localStorage.setItem(SK, JSON.stringify(old));
+    try{ await w5.CloudBridge._api("GET","/diary_events?select=id"); }catch(e){}
+    ok(!!w5.localStorage.getItem(SK), "갱신 중 네트워크가 끊겨도 로그인은 유지(다음에 다시 시도)");
+    // 5) 회원판 문구에 '시험' 없음
+    const card=w.document.getElementById("cloudBridgeCard").textContent;
+    ok(!/시험/.test(card), "회원판(stage=prod) 카드에 '시험' 문구 없음");
+  }
+
   console.log(`\nRESULT: ${pass} passed, ${fail} failed`);
   process.exit(fail?1:0);
 })().catch(e=>{ console.error("TEST HARNESS ERROR:", e); process.exit(1); });

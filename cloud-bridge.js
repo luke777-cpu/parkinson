@@ -10,7 +10,8 @@
  *    텍스트는 보내지 않는다. 약 목록·알림·질문·설정은 브라우저에 둔다.
  *  - 로컬 편집·삭제는 원격에 자동 전파하지 않고, 원격 기록은 별도 읽기 영역에만 보여준다.
  *  - 로그인 실패·오프라인·한도 초과여도 로컬 기록·조회는 그대로 동작한다(이 파일의 오류는 여기서 끝난다).
- *  - 세션 토큰은 sessionStorage(이 탭)에만 둔다. 공개 설정에는 Supabase URL과 publishable key만 있다.
+ *  - 세션 토큰: '이 기기에서 로그인 유지'(기본 켬)면 localStorage, 끄면 sessionStorage(이 탭)에만 둔다.
+ *    공개 설정에는 Supabase URL과 publishable key만 있다.
  *  - 허용 값 목록은 supabase/migrations/*_diary_bridge.sql, workers/mcp/src/schema.ts와 같다
  *    (tests/bridge-schema-sync.test.js가 대조).
  */
@@ -22,6 +23,7 @@ var ENABLED_KEY = "yakhyo_cloud_enabled_v1";
 var IDMAP_KEY = "yakhyo_cloud_idmap_v1";
 var UPLOAD_KEY_PREFIX = "yakhyo_cloud_upload_v1:";
 var SESSION_KEY = "yakhyo_cloud_session_v1";
+var REMEMBER_KEY = "yakhyo_cloud_remember_v1"; /* "0"이면 이 탭에만(로그인 유지 끔) */
 var BACKUP_FORMAT = "yakhyo-raw-backup";
 var BACKUP_FORMAT_VERSION = 1;
 var BATCH_SIZE = 100;
@@ -290,8 +292,20 @@ function undoImport(){
 }
 
 /* ---------- 네트워크 ---------- */
-function getSession(){ try{ return JSON.parse(sessionStorage.getItem(SESSION_KEY)); }catch(e){ return null; } }
-function setSession(s){ if(s) sessionStorage.setItem(SESSION_KEY, JSON.stringify(s)); else sessionStorage.removeItem(SESSION_KEY); }
+/* 로그인 유지: 기본 켬 → 앱을 닫았다 열어도 로그인된 채로(어르신이 매번 비밀번호를 넣지 않게).
+   끄면 예전처럼 이 탭에만 두어, 탭을 닫으면 로그아웃된다. */
+function rememberOn(){ try{ return localStorage.getItem(REMEMBER_KEY)!=="0"; }catch(e){ return false; } }
+function setRemember(on){ try{ if(on) localStorage.removeItem(REMEMBER_KEY); else localStorage.setItem(REMEMBER_KEY, "0"); }catch(e){} }
+function readStored(st){ try{ return JSON.parse(st.getItem(SESSION_KEY)); }catch(e){ return null; } }
+function getSession(){ return readStored(sessionStorage) || (rememberOn() ? readStored(localStorage) : null); }
+function setSession(s){
+  try{ sessionStorage.removeItem(SESSION_KEY); }catch(e){}
+  try{ localStorage.removeItem(SESSION_KEY); }catch(e){}
+  if(!s) return;
+  var v = JSON.stringify(s);
+  if(rememberOn()){ try{ localStorage.setItem(SESSION_KEY, v); return; }catch(e){} }
+  sessionStorage.setItem(SESSION_KEY, v);
+}
 function netFetch(url, init){
   var ctrl = (typeof AbortController!=="undefined") ? new AbortController() : null;
   var t = ctrl ? setTimeout(function(){ ctrl.abort(); }, 10000) : null;
@@ -355,7 +369,13 @@ function ensureSession(){
   if(!s) return Promise.reject(Object.assign(new Error("NO_SESSION"), {status:401}));
   if(s.expires_at && s.expires_at*1000 > Date.now()+60000) return Promise.resolve(s);
   return authCall("/token?grant_type=refresh_token", {refresh_token:s.refresh_token}).then(storeTokenResponse)
-    .catch(function(e){ setSession(null); throw e; });
+    .catch(function(e){
+      /* 다른 탭이 먼저 새 토큰을 받아 저장했으면 그것을 쓴다(토큰 회전) */
+      var n = getSession();
+      if(n && n.refresh_token !== s.refresh_token && n.expires_at && n.expires_at*1000 > Date.now()+60000) return n;
+      if(e && e.status >= 400 && e.status < 500) setSession(null);
+      throw e;
+    });
 }
 function signOut(){
   var s = getSession(), c = cfg(); setSession(null);
@@ -454,7 +474,7 @@ function kstStart(dateStr){ return Date.parse(dateStr+"T00:00:00+09:00"); }
 function render(){
   var host = el("cloudBridgeCard"); if(!host) return;
   if(!configured()){
-    host.innerHTML = '<div class="li"><div class="grow"><div class="name">'+tr("클라우드 연동 (시험)","Cloud sync (beta)")+'</div><div class="meta">'+tr("이 빌드에는 클라우드 설정이 없어 꺼져 있어요. 기록은 이 기기에만 저장됩니다.","Not configured in this build. Records stay on this device.")+'</div></div></div>' + backupRowHtml();
+    host.innerHTML = '<div class="li"><div class="grow"><div class="name">'+cardTitle()+'</div><div class="meta">'+tr("이 빌드에는 클라우드 설정이 없어 꺼져 있어요. 기록은 이 기기에만 저장됩니다.","Not configured in this build. Records stay on this device.")+'</div></div></div>' + backupRowHtml();
     bindBackup(); return;
   }
   var on = isEnabled(), s = getSession();
@@ -489,7 +509,9 @@ function render(){
       } else {
         h += '<div class="li" style="flex-wrap:wrap; gap:6px"><input id="cbEmail" type="email" autocomplete="username" placeholder="email" style="flex:1; min-width:140px">'+
           '<input id="cbPw" type="password" autocomplete="current-password" placeholder="password" style="flex:1; min-width:120px">'+
-          '<button class="btn" id="cbLogin" style="width:auto">'+tr("로그인","Sign in")+'</button></div>'+
+          '<button class="btn" id="cbLogin" style="width:auto">'+tr("로그인","Sign in")+'</button>'+
+          '<label style="display:flex; gap:6px; align-items:center; width:100%"><input id="cbRemember" type="checkbox" style="width:auto"'+(rememberOn()?' checked':'')+'><span class="meta">'+
+          tr("이 기기에서 로그인 유지 (여럿이 쓰는 기기라면 끄세요)","Stay signed in on this device (turn off on shared devices)")+'</span></label></div>'+
           '<div class="li" style="gap:6px"><button class="btn ghost" id="cbToSignup" style="width:auto">'+tr("초대 코드로 가입","Sign up with invite")+'</button><button class="btn ghost" id="cbToRecover" style="width:auto">'+tr("비밀번호를 잊었어요","Forgot password")+'</button></div>';
       }
     } else {
@@ -531,11 +553,12 @@ function render(){
   bindBackup();
   var t = el("cbToggle"); if(t) t.onclick = function(){
     if(on){ localStorage.removeItem(ENABLED_KEY); signOut(); }
-    else if(confirm(tr("클라우드 연동(시험)을 켤까요? 켜도 자동으로 보내지는 기록은 없어요.","Turn on cloud sync (beta)? Nothing is sent automatically."))) localStorage.setItem(ENABLED_KEY, "1");
+    else if(confirm(tr(cardTitle()+"을 켤까요? 켜도 자동으로 보내지는 기록은 없어요.","Turn on "+cardTitle()+"? Nothing is sent automatically."))) localStorage.setItem(ENABLED_KEY, "1");
     render();
   };
   var lg = el("cbLogin"); if(lg) lg.onclick = function(){
     var em = el("cbEmail").value.trim(), pw = el("cbPw").value;
+    var rm = el("cbRemember"); if(rm) setRemember(!!rm.checked);
     el("cbPw").value = "";
     setMsg(tr("로그인 중…","Signing in…"));
     signIn(em, pw).then(function(){ setMsg(tr("로그인했어요","Signed in")); lastSync = 0; render(); }).catch(function(e){ setMsg(errText(e)); });
@@ -708,7 +731,7 @@ function renderPreview(box){
   var up = el("cbUpload"); if(up) up.onclick = function(){
     var picks = Array.prototype.filter.call(document.querySelectorAll(".cbPick"), function(c){ return c.checked; }).map(function(c){ return p.add[+c.dataset.i].item; });
     if(!picks.length) return;
-    if(!confirm(tr(picks.length+"건을 시험 서버에 추가할까요? 로컬 기록은 바뀌지 않아요.","Add "+picks.length+" records to the test server? Local data is unchanged."))) return;
+    if(!confirm(tr(picks.length+"건을 "+serverWord(true)+"에 추가할까요? 로컬 기록은 바뀌지 않아요.","Add "+picks.length+" records to "+serverWord(false)+"? Local data is unchanged."))) return;
     var s = getSession(); if(!s) return;
     makePlan(s.user_id, picks);
     resumeUpload();
@@ -929,13 +952,13 @@ function runImport(){
 
 window.CloudBridge = {
   syncAgentRecords:syncAgentRecords, removeLocalByCloudId:removeLocalByCloudId,
-  SCHEMA:SCHEMA, LOCAL_KEY:LOCAL_KEY, ENABLED_KEY:ENABLED_KEY, IDMAP_KEY:IDMAP_KEY, SESSION_KEY:SESSION_KEY, UPLOAD_KEY_PREFIX:UPLOAD_KEY_PREFIX,
+  SCHEMA:SCHEMA, LOCAL_KEY:LOCAL_KEY, ENABLED_KEY:ENABLED_KEY, IDMAP_KEY:IDMAP_KEY, SESSION_KEY:SESSION_KEY, REMEMBER_KEY:REMEMBER_KEY, UPLOAD_KEY_PREFIX:UPLOAD_KEY_PREFIX,
   configured:configured, isEnabled:isEnabled, sha256Hex:sha256Hex,
   makeRawBackup:makeRawBackup, verifyRawBackup:verifyRawBackup, restoreRawBackup:restoreRawBackup,
   convertEvent:convertEvent, classifyLocal:classifyLocal, toItem:toItem, assignIds:assignIds,
   signIn:signIn, signOut:signOut, api:api, makePlan:makePlan, runPlan:runPlan, readUpload:readUpload, summarizePlan:summarizePlan,
   remoteToLocal:remoteToLocal, classifyRemote:classifyRemote, importLocalEvents:importLocalEvents, undoImport:undoImport, IMPORT_BACKUP_KEY:IMPORT_BACKUP_KEY,
-  render:render, _ui:ui
+  render:render, _ui:ui, _api:api
 };
 function boot(){
   try{
