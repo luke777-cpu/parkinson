@@ -304,13 +304,13 @@ function authCall(path, body){
   return netFetch(c.url+"/auth/v1"+path, { method:"POST", headers:{ apikey:c.key, "content-type":"application/json" }, body:JSON.stringify(body) })
     .then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok) { var e=new Error("AUTH_"+r.status); e.status=r.status; e.detail=(j && (j.msg || j.error_description || j.message)) || ""; throw e; } return j; }); });
 }
-var CONSENT_VERSION = "2026-11-30";
+var CONSENT_VERSION = "2026-12-12";
 function appUrl(){ return location.href.split("#")[0].split("?")[0]; }
 /* 초대 가입: 서버 훅이 초대 코드·동의를 확인한다. 메일 인증이 켜져 있으면 세션 없이 돌아온다. */
 function signUp(email, password, invite){
   return authCall("/signup?redirect_to="+encodeURIComponent(appUrl()), {
     email:email, password:password,
-    data:{ invite_code:invite, consent_health:true, consent_version:CONSENT_VERSION }
+    data:{ invite_code:invite, consent_privacy:true, consent_health:true, consent_version:CONSENT_VERSION }
   }).then(function(j){
     if(j && j.access_token){ storeTokenResponse(j); return {session:true}; }
     return {session:false};
@@ -470,10 +470,17 @@ function render(){
           '<input id="cbSuPw" type="password" autocomplete="new-password" placeholder="'+tr("비밀번호(12자 이상)","Password (12+ chars)")+'" style="flex:1; min-width:140px">'+
           '<input id="cbSuPw2" type="password" autocomplete="new-password" placeholder="'+tr("비밀번호 확인","Confirm password")+'" style="flex:1; min-width:140px">'+
           '<input id="cbSuCode" type="text" autocomplete="off" placeholder="'+tr("초대 코드","Invite code")+'" style="flex:1; min-width:120px; text-transform:uppercase"></div>'+
-          '<div class="li" style="flex-wrap:wrap; gap:6px"><label style="display:flex; gap:8px; align-items:flex-start"><input id="cbSuConsent" type="checkbox" style="width:auto; margin-top:3px"><span class="meta">'+
-          tr("[필수] 건강정보 수집·이용 동의 — 목적: 내 복약·상태·생활 기록 보관, 내가 연결한 AI의 조회·기록 요청. 항목: 계정 이메일, 내가 올리거나 내가 승인·허용한 AI가 기록한 복약·상태·생활 기록. 보관: 탈퇴(삭제 요청) 시까지. 동의하지 않을 수 있지만 그러면 클라우드 기능을 쓸 수 없어요.",
-             "[Required] Consent to collect and use health information — purpose: storing my medication/state/life records and letting AIs I link read them and request records. Items: account email and those records. Kept until I leave (request deletion). Without consent the cloud features can't be used.")+
-          ' <a href="privacy.html" target="_blank" rel="noopener">'+tr("처리방침","Privacy policy")+'</a></span></label></div>'+
+          '<div class="li" style="flex-wrap:wrap; gap:6px"><label style="display:flex; gap:8px; align-items:flex-start"><input id="cbSuConsentP" type="checkbox" style="width:auto; margin-top:3px"><span class="meta">'+
+          tr("[필수] 개인정보 수집·이용 동의 — 항목: 이메일, 비밀번호(암호화 저장), 접속 기록. 목적: 회원 확인, 로그인, 문의 응대. 보관: 탈퇴 시 즉시 삭제. 동의하지 않을 수 있지만 그러면 가입할 수 없어요.",
+             "[Required] Consent to collect personal information — email, password (stored hashed), access logs; for sign-in and support; deleted when you leave.")+
+          '</span></label>'+
+          '<label style="display:flex; gap:8px; align-items:flex-start"><input id="cbSuConsent" type="checkbox" style="width:auto; margin-top:3px"><span class="meta">'+
+          tr("[필수] 건강정보(민감정보) 처리 동의 — 항목: 내가 올리거나 내가 승인·허용한 AI가 기록한 복약·상태·생활 기록. 목적: 기록 보관, 내가 연결한 AI의 조회·기록 요청. 보관: 탈퇴 시 즉시 삭제. 동의하지 않을 수 있지만 그러면 클라우드 기능을 쓸 수 없어요.",
+             "[Required] Consent to process health (sensitive) information — medication/state/life records you upload or AIs you allow record; stored and shown to AIs you link; deleted when you leave.")+
+          '</span></label>'+
+          '<div class="meta" style="width:100%">'+tr("만 14세 미만은 가입할 수 없어요. 기록과 요약은 참고용이며 진단이나 처방을 대신하지 않아요. 약을 바꿀 때는 주치의와 상의하세요.",
+             "Not for under-14s. Records and summaries are for reference only and do not replace diagnosis or prescriptions.")+
+          ' <a href="privacy.html" target="_blank" rel="noopener">'+tr("처리방침","Privacy policy")+'</a></div></div>'+
           '<div class="li" style="gap:6px"><button class="btn" id="cbSignup" style="width:auto">'+tr("가입","Sign up")+'</button><button class="btn ghost" id="cbToLogin" style="width:auto">'+tr("로그인으로","Back to sign in")+'</button></div>';
       } else if(ui.mode==="recover"){
         h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("비밀번호 재설정 메일 받기","Get a password reset email")+'</div>'+
@@ -514,6 +521,9 @@ function render(){
         (localStorage.getItem(IMPORT_BACKUP_KEY) ? '<button class="btn ghost" id="cbImpUndo" style="width:auto">'+tr("직전 가져오기 되돌리기","Undo last import")+'</button>' : '')+
         '</div><div id="cbImpBox"></div>';
       h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("⑥ 바로 기록된 것(24시간 안 취소)","⑥ Direct records (undo within 24h)")+'</div><button class="btn ghost" id="cbAuto" style="width:auto">'+tr("목록 보기","Show")+'</button></div><div id="cbAutoBox"></div>';
+      h += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="name" style="width:100%">'+tr("⑦ 내 서버 기록 내려받기 · 탈퇴","⑦ Download my server records · Leave")+'</div>'+
+        '<div class="meta" style="width:100%">'+tr("탈퇴하면 서버의 내 기록·AI 연결·계정이 바로 지워지고 되돌릴 수 없어요. 이 기기에 저장된 기록은 그대로예요. 먼저 내려받기를 권해요.","Leaving deletes your server records, AI links and account at once and can't be undone. Records on this device stay. Download first.")+'</div>'+
+        '<button class="btn ghost" id="cbExport" style="width:auto">'+tr("내려받기","Download")+'</button><button class="btn ghost" id="cbLeave" style="width:auto; color:#b91c1c">'+tr("탈퇴","Leave")+'</button></div>';
     }
   }
   h += '<div class="meta" id="cbMsg" role="status" style="padding:8px 12px">'+esc(ui.msg)+'</div>';
@@ -540,7 +550,8 @@ function render(){
     if(!em || !pw || !code){ setMsg(tr("이메일·비밀번호·초대 코드를 모두 입력하세요","Fill in email, password and invite code")); return; }
     if(pw.length < 12){ setMsg(tr("비밀번호는 12자 이상이어야 해요","Password must be 12+ characters")); return; }
     if(pw !== pw2){ setMsg(tr("비밀번호 확인이 달라요","Passwords don't match")); return; }
-    if(!el("cbSuConsent").checked){ setMsg(tr("건강정보 수집·이용에 동의해야 가입할 수 있어요","Consent is required to sign up")); return; }
+    if(!el("cbSuConsentP").checked){ setMsg(tr("개인정보 수집·이용에 동의해야 가입할 수 있어요","Consent is required to sign up")); return; }
+    if(!el("cbSuConsent").checked){ setMsg(tr("건강정보 처리에 동의해야 가입할 수 있어요","Consent is required to sign up")); return; }
     su.disabled = true; setMsg(tr("가입 중…","Signing up…"));
     signUp(em, pw, code).then(function(r){
       el("cbSuPw").value = ""; el("cbSuPw2").value = "";
@@ -565,6 +576,8 @@ function render(){
   var rm = el("cbRemote"); if(rm) rm.onclick = loadRemoteDay;
   var lk = el("cbLinks"); if(lk) lk.onclick = loadLinks;
   var au = el("cbAuto"); if(au) au.onclick = loadAutoEvents;
+  var xp = el("cbExport"); if(xp) xp.onclick = exportServerRecords;
+  var lv = el("cbLeave"); if(lv) lv.onclick = leaveAccount;
   if(on && s && !s.is_agent) syncAgentRecords(false);
   var ip = el("cbImpPreview"); if(ip) ip.onclick = previewImport;
   var iu = el("cbImpUndo"); if(iu) iu.onclick = function(){
@@ -574,6 +587,52 @@ function render(){
       else setMsg(tr("되돌리지 못했어요","Could not undo")+" ("+r.reason+")");
     });
   };
+}
+
+/* ⑦ 내 서버 기록 내려받기: 확정 기록·요청·AI 연결 목록을 JSON 파일로(서버에서 읽기만) */
+function fetchAllRows(path){
+  var out = [], page = 1000;
+  function next(off){
+    return api("GET", path+"&limit="+page+"&offset="+off).then(function(rows){
+      rows = rows || []; out = out.concat(rows);
+      return rows.length < page ? out : next(off + page);
+    });
+  }
+  return next(0);
+}
+function exportServerRecords(){
+  var s = getSession(); if(!s){ setMsg(tr("로그인이 필요해요","Sign in first")); return; }
+  setMsg(tr("서버 기록을 모으는 중…","Collecting server records…"));
+  Promise.all([
+    fetchAllRows("/diary_events?select=id,kind,occurred_at,source_tz,payload,source,created_at&order=occurred_at.asc"),
+    fetchAllRows("/diary_pending_events?select=id,kind,occurred_at,source_tz,payload,status,created_at,decided_at&order=created_at.asc"),
+    api("POST", "/rpc/list_my_ai_links", {})
+  ]).then(function(r){
+    var doc = { format:"yakhyo-server-export", version:1, exported_at:new Date().toISOString(), email:s.email||"",
+                events:r[0], requests:r[1], ai_links:r[2]||[] };
+    var name = "yakhyo_server_records_"+doc.exported_at.replace(/[:.]/g,"-")+".json";
+    var blob = new Blob([JSON.stringify(doc, null, 1)], {type:"application/json"});
+    if(typeof saveFileSafely==="function") return saveFileSafely(blob, name, {title:name, mimeType:"application/json"}).then(function(){ return doc; });
+    var a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); return doc;
+  }).then(function(doc){ setMsg(tr("내려받았어요: 기록 ","Downloaded: ")+doc.events.length+tr("건, 요청 "," records, ")+doc.requests.length+tr("건"," requests")); })
+    .catch(function(e){ setMsg(errText(e)); });
+}
+/* ⑦ 탈퇴: 비밀번호로 다시 로그인 → '탈퇴' 입력 → 서버가 기록·연결·계정을 지운다 */
+function leaveAccount(){
+  var s = getSession(); if(!s || s.is_agent){ setMsg(tr("회원 본인 계정으로 로그인해야 해요","Sign in with your own account")); return; }
+  if(!confirm(tr("탈퇴하면 서버의 내 기록·AI 연결·계정이 바로 지워지고 되돌릴 수 없어요. 이 기기 기록은 남아요. 계속할까요?","Leaving deletes your server records, AI links and account and can't be undone. Continue?"))) return;
+  var pw = prompt(tr("본인 확인을 위해 비밀번호를 입력하세요","Enter your password to confirm"));
+  if(!pw) return;
+  var word = prompt(tr("정말 탈퇴하려면 '탈퇴' 두 글자를 입력하세요","Type 탈퇴 to confirm"));
+  if((word||"").trim() !== "탈퇴"){ setMsg(tr("탈퇴를 취소했어요","Cancelled")); return; }
+  setMsg(tr("탈퇴 처리 중…","Leaving…"));
+  signIn(s.email, pw).then(function(){
+    return api("POST", "/rpc/delete_my_account", {p_confirm:"탈퇴"});
+  }).then(function(r){
+    setSession(null); localStorage.removeItem(ENABLED_KEY); ui.mode = "login";
+    setMsg(tr("탈퇴했어요. 서버에서 지운 기록 ","Done. Deleted ")+((r&&r.events)||0)+tr("건, AI 연결 "," records, ")+((r&&r.ai_links)||0)+tr("개. 이 기기 기록은 그대로예요."," AI links. Local records stay."));
+    render();
+  }).catch(function(e){ setMsg(errText(e)); });
 }
 
 function backupRowHtml(){
