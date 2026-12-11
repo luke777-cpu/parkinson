@@ -183,3 +183,15 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 - 확인: delete_my_account 있음(anon 실행 불가, authenticated 가능), 정책 diary_pending_agent_live_cap 있음, 가입 훅 supabase_auth_admin 실행 권한 유지.
 - (D) 점검 전부 통과(1·2=400, 3=403, 4·5=0, 6=1, 7·8·10=42501, 9=22023, 12~17=0, 18=1), 실제 건수 407→407·408→408·5→5. 점검 뒤 vtest 계정 0.
 - 남은 것: 앱 화면(cloud-bridge.js 동의 두 개)이 배포되기 전까지 새 가입은 "개인정보 동의 필요"로 거절됨. 앱·Worker 배포는 별도 승인.
+
+### 10-2. 시험판 화면 배포 (2026-12-11 22:5x KST, 형 승인)
+- main `easteregg/cloud-test/cloud-bridge.js`만 교체(커밋 202cbc0). 라이브 main 루트·PR #5는 그대로. 저장소 blob sha와 로컬 일치, 게시된 파일에 새 동의 판(2026-12-12)·동의 두 개 문구 확인, jsdom으로 가입 화면에 체크박스 두 개·만 14세·의료 고지 표시 확인. 브리지 시험 121개 통과.
+- 주의: 시험판 상단 띠가 아직 "시험 서버(가상 기록 전용)"라고 쓰여 있는데, 이 서버는 2단계부터 실제 기록이 있는 운영 서버다. 환자 초대 전 문구 정리 필요.
+
+### 10-3. Worker 동의 화면 배포 (형 PC, 형이 할 일)
+지금 AI들이 쓰는 Worker는 `yakhyo-mcp-staging`(운영 서버에 연결). 운영 이름 `yakhyo-mcp`는 아직 안 올림.
+1. 저장소 폴더에서 `git fetch origin && git checkout claude/project-thread-dg8ru2 && git pull`
+2. `cd workers/mcp && npm ci`
+3. `npx wrangler deploy --env staging` (로그인이 필요하면 예전처럼 "Edit Cloudflare Workers" API 토큰을 숨김 입력)
+4. 확인: 브라우저에서 `https://yakhyo-mcp-staging.luke777-cpu.workers.dev/healthz` → `{"ok":true}`. AI를 새로 연결할 때 동의 화면에 "해외에 있을 수 있습니다" 문장이 보이면 끝.
+5. 되돌리기: `npx wrangler deployments list --env staging` → `npx wrangler rollback <VERSION_ID> --env staging`.
