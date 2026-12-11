@@ -165,7 +165,7 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 
 ## 10. 3단계 동의와 안전장치 적용 (형 승인 후, 2026-12-11 준비)
 
-준비물: `supabase/migrations/20261212000000_diary_withdraw.sql`(탈퇴 `delete_my_account('탈퇴')`, 가입 동의 두 개, 끊긴 AI 요청 조회 차단), `tools/staging/stage3-smoke.sql`(C·D 블록, 가상 계정만, RAISE로 전부 되돌림), 앱 `cloud-bridge.js`(동의 두 개·만 14세·의료 고지, ⑦ 내려받기·탈퇴), Worker `oauth.ts`(AI 회사 전달·해외 서버 고지).
+준비물: `supabase/migrations/20261211134818_diary_withdraw.sql`(탈퇴 `delete_my_account('탈퇴')`, 가입 동의 두 개, 끊긴 AI 요청 조회 차단), `tools/staging/stage3-smoke.sql`(C·D 블록, 가상 계정만, RAISE로 전부 되돌림), 앱 `cloud-bridge.js`(동의 두 개·만 14세·의료 고지, ⑦ 내려받기·탈퇴), Worker `oauth.ts`(AI 회사 전달·해외 서버 고지).
 
 1. 적용 전: `tools/prod/30-records-fingerprint.sql`로 형 기록 지문(407건) 기록, `backup-free.sh`로 수동 백업.
 2. 마이그레이션 7 적용(커넥터 apply_migration 이름 `diary_withdraw` 또는 SQL 편집기). 표·열은 바꾸지 않고 정책 1개 추가, 함수 1개 추가, 가입 훅 함수 교체만.
@@ -176,3 +176,10 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 7. 되돌리기: 정책 삭제(`drop policy diary_pending_agent_live_cap on public.diary_pending_events`), `drop function public.delete_my_account(text)`, 훅 함수는 `20261130000000_diary_members.sql`의 이전 본문으로 다시 만든다.
 
 점검 결과(2026-12-11, 운영 서버 C 블록, 되돌림): 끊긴 AI의 기록 조회·추가·재연결 모두 막힘, 바로 기록 끄면 승인 대기, 관리자 삭제 시 기록·요청·연결·세션 0. 빈틈: 끊긴 AI가 자기 요청 2건을 볼 수 있음, 삭제 뒤 가입 기록(이메일)과 AI 전용 계정이 남음 → 마이그레이션 7로 보완(로컬 PostgreSQL 16에서 C·D 통과).
+
+### 10-1. 적용 기록 (2026-12-11 22:48 KST, 형 승인)
+- 커넥터 apply_migration `diary_withdraw` → 버전 20261211134818, 마이그레이션 7개.
+- 적용 전후 형 기록 지문 같음: 기록 407건 md5 ba97d34b…, 요청 408건 md5 698dd79a…, AI 연결 지문 같음, 회원 5명.
+- 확인: delete_my_account 있음(anon 실행 불가, authenticated 가능), 정책 diary_pending_agent_live_cap 있음, 가입 훅 supabase_auth_admin 실행 권한 유지.
+- (D) 점검 전부 통과(1·2=400, 3=403, 4·5=0, 6=1, 7·8·10=42501, 9=22023, 12~17=0, 18=1), 실제 건수 407→407·408→408·5→5. 점검 뒤 vtest 계정 0.
+- 남은 것: 앱 화면(cloud-bridge.js 동의 두 개)이 배포되기 전까지 새 가입은 "개인정보 동의 필요"로 거절됨. 앱·Worker 배포는 별도 승인.
