@@ -14,14 +14,16 @@ name = "yakhyo-mcp-staging"
 workers_dev = true
 [env.staging.observability]
 enabled = false
-# 시험 전용 Supabase 프로젝트 yakhyo-mcp-staging (서울 ap-northeast-2). 공개 값만.
+# Supabase 프로젝트 yakhyo-mcp-staging (서울). 2026-12-11부터 이 프로젝트가 운영 서버(무료 운영 결정). 공개 값만.
+# 피클 등 지금 연결된 AI는 이 Worker를 쓴다. 이름·주소를 바꾸면 AI를 다시 연결해야 하므로 그대로 둔다.
 [env.staging.vars]
 SUPABASE_URL = "https://hvfqujnazjlofjcxbeft.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA"
 ALLOWED_ORIGINS = "https://luke777-cpu.github.io,https://claude.ai,https://chatgpt.com"
 RESOURCE_NAME = "약효일지 (시험)"
 
-# 운영(회원판) — 2단계. 운영 Supabase를 만든 뒤 아래 두 값을 운영 프로젝트의 공개 값으로 바꾼다.
+# 운영(회원판)용 Worker — 같은 운영 DB를 쓰고 이름만 시험 표시가 없다. 배포는 형 승인 뒤(회원 초대 시점).
+# 유료 운영 프로젝트로 옮기면 두 값과 tools/prod/prod-guard.mjs의 PROD_REF·PROD_KEY를 함께 바꾼다.
 # 배포 전 반드시: node ../../tools/prod/check-worker-config.mjs (시험 값·빈 값이면 멈춤)
 # 배포 주소: https://yakhyo-mcp.luke777-cpu.workers.dev (시험: yakhyo-mcp-staging…)
 [env.production]
@@ -30,7 +32,7 @@ workers_dev = true
 [env.production.observability]
 enabled = false
 [env.production.vars]
-SUPABASE_URL = "https://REPLACE-WITH-PROD-REF.supabase.co"
-SUPABASE_PUBLISHABLE_KEY = "REPLACE-WITH-PROD-PUBLISHABLE-KEY"
+SUPABASE_URL = "https://hvfqujnazjlofjcxbeft.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA"
 ALLOWED_ORIGINS = "https://luke777-cpu.github.io,https://claude.ai,https://chatgpt.com"
 RESOURCE_NAME = "약효일지"

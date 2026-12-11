@@ -26,6 +26,14 @@
 - (나) 가족 사이트를 멈추고 그 자리에 운영 프로젝트를 새로 만들기 → 가족 사이트가 꺼지므로 권하지 않음.
 - (다) 유료로 새 조직(1절, 월 약 25달러) — 형이 필요하다고 할 때.
 
+**형 선택(2026-12-11 20:50 KST): (가) 시험 서버로 운영.** 실행 기록:
+- 적용 전 지문(형 기록, 2026-12-11 11:52 UTC까지): 407건(바로 358·승인 48·앱 1), content_md5 `86bae1ab1e241fc063b4f56028f6ea33`, 살아 있는 AI 연결 4, 요청 이력 408, client 연결 0.
+- 6번째 마이그레이션 `diary_client_links_grants` 적용(권한만, 데이터 무관). 되돌리기: `grant all on table public.diary_client_links to anon, authenticated;`
+- 적용 뒤 스키마 지문이 3절 기대값과 전부 같음(마이그레이션 6), 형 기록 407건·content_md5 그대로, AI 연결 4 그대로. 보안 경고는 유출 비밀번호 차단 1건(무료라 해소 불가)뿐.
+- `prod-guard.mjs`를 허용 목록(이 프로젝트만 운영)으로 바꿈, 운영 Worker 값 채움(배포는 안 함). 지금 피클이 쓰는 Worker(`yakhyo-mcp-staging`)는 그대로 둔다.
+- 남은 형 일: ① 형 PC에서 첫 전체 백업(`backup-free.sh`) ② 대시보드에서 프로젝트 이름 `yakhyo-prod`로 바꾸기(선택) ③ 4절 Auth 설정 확인(특히 Before User Created 훅) — 회원 초대 전까지.
+- 참고: AI 전용 계정 연결 4개는 2026-12-22에 만료 예정 — 그 전에 다시 연결할지 확인.
+
 무료 운영 대비:
 - **수동 백업(주 1회, 형 PC)**: `tools/prod/backup-free.sh`. 연결 문자열은 대시보드 Connect에서 복사해 형 PC 환경변수로만(채팅에 붙이지 않기). 결과는 저장소 밖에 4주치 보관.
   복원 연습(월 1회): 로컬 DB에 덤프를 넣고 `10-schema-fingerprint.sql`·`30-records-fingerprint.sql` 값이 운영과 같은지 대조.
