@@ -141,6 +141,7 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
     <li>복용·상태·생활 기록을 <b>추가 요청</b>할 수 있습니다. 요청은 약효일지 앱에서 직접 승인해야 확정됩니다.</li>
     <li>기록을 수정하거나 지울 수 없습니다.</li>
   </ul>
+  <p class="muted" id="c-transfer">이 AI가 조회한 기록은 그 AI를 운영하는 회사(예: Anthropic, OpenAI, 피클 운영사)로 전달되고, 그 회사의 서버는 해외에 있을 수 있습니다. 전달된 뒤에는 그 회사의 개인정보 처리방침이 적용됩니다.</p>
   <p class="muted" id="c-autonote">처음에는 '바로 기록'이 꺼진 상태라 요청은 앱에서 승인해야 확정됩니다(앱의 연결된 AI 목록에서 켤 수 있음). 연결은 앱의 클라우드 설정에서 언제든 폐기할 수 있습니다.</p>
   <div class="row"><button class="no" id="b-deny" type="button">거부</button><button class="ok" id="b-approve" type="button">승인</button></div>
 </section>

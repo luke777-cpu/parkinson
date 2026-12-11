@@ -162,3 +162,17 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 - 마이그레이션: 표 삭제 대신 후속 마이그레이션. 빈 운영 서버면 프로젝트를 지우고 다시 만들어도 됨(형 확인).
 - Worker: `npx wrangler deployments list --env production` → `npx wrangler rollback <VERSION_ID> --env production`.
 - 기록 이전: 이전 전 운영 서버에 형 기록이 없으므로, 실패하면 트랜잭션이 통째로 되돌아감. 끝난 뒤 문제가 보이면 운영의 형 기록만 지우고(형 확인) 다시 넣음 — 시험 서버 원본은 그대로.
+
+## 10. 3단계 동의와 안전장치 적용 (형 승인 후, 2026-12-11 준비)
+
+준비물: `supabase/migrations/20261212000000_diary_withdraw.sql`(탈퇴 `delete_my_account('탈퇴')`, 가입 동의 두 개, 끊긴 AI 요청 조회 차단), `tools/staging/stage3-smoke.sql`(C·D 블록, 가상 계정만, RAISE로 전부 되돌림), 앱 `cloud-bridge.js`(동의 두 개·만 14세·의료 고지, ⑦ 내려받기·탈퇴), Worker `oauth.ts`(AI 회사 전달·해외 서버 고지).
+
+1. 적용 전: `tools/prod/30-records-fingerprint.sql`로 형 기록 지문(407건) 기록, `backup-free.sh`로 수동 백업.
+2. 마이그레이션 7 적용(커넥터 apply_migration 이름 `diary_withdraw` 또는 SQL 편집기). 표·열은 바꾸지 않고 정책 1개 추가, 함수 1개 추가, 가입 훅 함수 교체만.
+3. 적용 뒤: 기록 지문이 적용 전과 같음, `stage3-smoke.sql`의 (D) 블록 실행 → 결과 줄에서 1·2=400, 3=403, 4·5=0, 6=1, 7~10 거부, 12~17=0, 18=1, 실제 건수 전후 같음.
+4. 가입 훅은 함수만 바뀌므로 대시보드 훅 설정(Before User Created → public.diary_before_user_created)은 그대로 둔다.
+5. 앱 화면과 Worker는 새 동의 판(2026-12-12)을 보내야 가입이 통과하므로, 마이그레이션 적용과 앱 배포를 같은 날 한다. 앱 배포 전에는 새 가입이 "개인정보 동의 필요"로 거절된다(지금 가입하는 사람이 없으니 영향 없음).
+6. 이후 대시보드 'Add user'는 동의 정보가 없어 거절된다. 회원은 앱에서 초대 코드로만 가입.
+7. 되돌리기: 정책 삭제(`drop policy diary_pending_agent_live_cap on public.diary_pending_events`), `drop function public.delete_my_account(text)`, 훅 함수는 `20261130000000_diary_members.sql`의 이전 본문으로 다시 만든다.
+
+점검 결과(2026-12-11, 운영 서버 C 블록, 되돌림): 끊긴 AI의 기록 조회·추가·재연결 모두 막힘, 바로 기록 끄면 승인 대기, 관리자 삭제 시 기록·요청·연결·세션 0. 빈틈: 끊긴 AI가 자기 요청 2건을 볼 수 있음, 삭제 뒤 가입 기록(이메일)과 AI 전용 계정이 남음 → 마이그레이션 7로 보완(로컬 PostgreSQL 16에서 C·D 통과).

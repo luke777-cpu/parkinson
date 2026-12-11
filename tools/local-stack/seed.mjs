@@ -13,7 +13,8 @@ export async function adminCreateUser(email, password) {
   const r = await fetch(`${cfg.url}/auth/v1/admin/users`, {
     method: "POST",
     headers: { apikey: cfg.secretKey, "content-type": "application/json" },
-    body: JSON.stringify({ email, password, email_confirm: true }),
+    body: JSON.stringify({ email, password, email_confirm: true,
+      user_metadata: { consent_privacy: true, consent_health: true, consent_version: "local-seed" } }),
   });
   const j = await r.json();
   if (!r.ok) throw new Error(`admin create ${email}: ${r.status} ${j.msg || j.message || ""}`);

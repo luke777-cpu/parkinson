@@ -2,7 +2,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set search_path = public, extensions;
-select plan(38);
+select plan(40);
 
 insert into auth.users (id, email, aud, role) values
   ('00000000-0000-4000-8000-00000000030a', 'm-owner@example.test', 'authenticated', 'authenticated'),
@@ -102,7 +102,11 @@ select is((select kind from public.my_principal()), 'agent_account', '예전 방
 
 -- 초대 훅
 select pg_temp.adm();
-select is(public.diary_before_user_created('{"user":{"id":"00000000-0000-4000-8000-0000000003f1","email":"Who@Example.test","user_metadata":{}}}') -> 'error' ->> 'http_code',
+select is(public.diary_before_user_created('{"user":{"id":"00000000-0000-4000-8000-0000000003f1","email":"Who@Example.test","user_metadata":{"consent_privacy":"true","consent_health":"true"}}}') -> 'error' ->> 'http_code',
   '403', '코드 없으면 거부');
+select is(public.diary_before_user_created('{"user":{"id":"00000000-0000-4000-8000-0000000003f1","email":"Who@Example.test","user_metadata":{"invite_code":"AAAA-BBBB-CCCC","consent_health":"true"}}}') -> 'error' ->> 'http_code',
+  '400', '개인정보 동의 없으면 거부');
+select is(public.diary_before_user_created('{"user":{"id":"00000000-0000-4000-8000-0000000003f1","email":"Who@Example.test","user_metadata":{"invite_code":"AAAA-BBBB-CCCC","consent_privacy":"true"}}}') -> 'error' ->> 'http_code',
+  '400', '건강정보 동의 없으면 거부');
 select * from finish();
 rollback;
