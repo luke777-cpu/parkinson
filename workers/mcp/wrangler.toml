@@ -20,3 +20,17 @@ SUPABASE_URL = "https://hvfqujnazjlofjcxbeft.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA"
 ALLOWED_ORIGINS = "https://luke777-cpu.github.io,https://claude.ai,https://chatgpt.com"
 RESOURCE_NAME = "약효일지 (시험)"
+
+# 운영(회원판) — 2단계. 운영 Supabase를 만든 뒤 아래 두 값을 운영 프로젝트의 공개 값으로 바꾼다.
+# 배포 전 반드시: node ../../tools/prod/check-worker-config.mjs (시험 값·빈 값이면 멈춤)
+# 배포 주소: https://yakhyo-mcp.luke777-cpu.workers.dev (시험: yakhyo-mcp-staging…)
+[env.production]
+name = "yakhyo-mcp"
+workers_dev = true
+[env.production.observability]
+enabled = false
+[env.production.vars]
+SUPABASE_URL = "https://REPLACE-WITH-PROD-REF.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "REPLACE-WITH-PROD-PUBLISHABLE-KEY"
+ALLOWED_ORIGINS = "https://luke777-cpu.github.io,https://claude.ai,https://chatgpt.com"
+RESOURCE_NAME = "약효일지"

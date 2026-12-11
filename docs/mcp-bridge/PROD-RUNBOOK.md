@@ -1,0 +1,136 @@
+# 2단계 운영 서버 분리 — 절차서 (2026-12-11 준비)
+
+시행계획서 2단계("운영 서버 분리")를 그대로 따라 할 수 있게 순서·담당·확인 방법을 적은 문서다.
+**운영 Supabase는 아직 없다.** 돈이 드는 단계(조직·프로젝트 생성), 운영 Worker 배포, 회원판 게시, 실제 기록 이전은
+각각 형 승인 뒤에만 한다. 시험 서버(yakhyo-mcp-staging)의 실제 기록은 읽기만 한다.
+
+| 준비물 | 경로 | 시험 |
+|---|---|---|
+| 권한 보완 마이그레이션(6번째) | `supabase/migrations/20261211000000_diary_client_links_grants.sql` | 로컬 pgTAP 16건(`supabase/tests/diary_grants.test.sql`), 보완 전에는 5건 실패하는 것 확인 |
+| 스키마·권한 지문 | `tools/prod/10-schema-fingerprint.sql` | 로컬(6개 적용)과 시험 서버 비교 — 아래 3절 |
+| 기록 지문·내보내기·넣기 | `tools/prod/30-records-fingerprint.sql`, `31-export-staging.sql`, `32-import-prod.sql`, `fill.py` | 로컬 리허설 `test-migration-local.sh` 통과(아래 6절) |
+| 운영 Worker 설정 | `workers/mcp/wrangler.toml` `[env.production]` + `tools/prod/check-worker-config.mjs` | 자리값 상태에서 점검이 멈추는 것, 가짜 운영값으로 `--dry-run` 빌드 성공 확인. Worker 시험 61건 통과 |
+| 회원판 묶음 | `tools/prod/build-members.mjs` (+ `prod-guard.mjs`) | 시험 서버 값을 넣으면 멈춤. 결과물이 시험판(easteregg/cloud-test) 방식과 같은지 diff 확인 |
+
+## 1. 비용과 조직 — 새 조직을 권함
+
+Supabase Pro는 **조직 단위** 요금제다. 지금 조직(luke777-cpu's Org)에는 가족 사이트 프로젝트와 시험 서버가 무료로 있다.
+이 조직을 Pro로 올리면 두 프로젝트도 각각 컴퓨트 요금(Micro 약 월 10달러)이 붙어 **월 약 45달러**가 된다
+(Pro 25 + 프로젝트 3개 × 10 − 컴퓨트 크레딧 10).
+
+권하는 방법: **운영 전용 조직을 새로 만들어 그 조직만 Pro**로 둔다.
+- 월 25달러(Pro) + 운영 프로젝트 Micro 컴퓨트 약 10달러 − 포함 크레딧 10달러 = **약 월 25달러**
+- 시험 서버·가족 사이트는 지금 무료 조직에 그대로
+- 지출 한도(Spend Cap)는 켜 둔다(기본값). 컴퓨트 시간은 지출 한도 대상이 아니므로 프로젝트를 더 만들지 않는다.
+- 월 1회 복원 연습(5절)은 잠깐 생기는 복제 프로젝트 때문에 회당 몇 센트(시간당 약 0.0134달러, 1시간 단위 과금)가 더 든다.
+
+## 2. 순서와 담당
+
+| # | 할 일 | 담당 | 확인 |
+|---|---|---|---|
+| 2-1 | 새 조직 만들기(이름 예: `yakhyo-prod`), Pro 선택, 결제 카드 입력 | **형**(결제 화면) | 조직 결제 화면에 Pro |
+| 2-2 | 그 조직에 프로젝트 만들기: 이름 `yakhyo-prod`, 지역 **Seoul (ap-northeast-2)**, 컴퓨트 Micro. DB 비밀번호는 형만 보관(채팅에 붙이지 않음) | **형** 또는 형 승인 뒤 Claude(커넥터) | 프로젝트 목록에 ACTIVE_HEALTHY |
+| 2-3 | 마이그레이션 6개를 아래 순서로 적용 | Claude(커넥터 `apply_migration`) | 3절 지문이 기대값과 같음 |
+| 2-4 | Auth 대시보드 설정(4절 표) | **형**(대시보드, 이 작업 환경은 supabase.co 접속이 막혀 있음) | 4절 표의 확인 방법 |
+| 2-5 | 보안 점검 경고 0건(유출 비밀번호 차단 포함) | Claude(`get_advisors`) | security 0건 |
+| 2-6 | 가상 회원 둘 격리 시험: `tools/staging/stage1-smoke.sql` (A)(B)를 운영 서버에서 실행(REAL_OWNER는 형 계정 uuid, 이전 전이면 0건) | Claude | 결과 줄에 "실패!" 없음, 실제기록 전후 같음, 실행 뒤 vtest 계정 0 |
+| 2-7 | 백업: Pro 일일 백업 자동(7일 보관). 복원 연습 1회(5절) | 형(대시보드 클릭) + Claude(지문 대조) | 복제본 지문 = 원본 지문 |
+| 2-8 | 운영 Worker: `wrangler.toml` `[env.production]` 두 값(URL·publishable key)을 운영 값으로 → `npm run deploy:prod:check` → `npm run deploy:prod:dry` → **형 승인 후** 형 PC에서 `npm run deploy:prod` | Claude(값·점검) / **형**(배포, Cloudflare는 여기서 접속 불가) | `https://yakhyo-mcp.luke777-cpu.workers.dev/healthz` → `{"ok":true}` |
+| 2-9 | Supabase OAuth 서버: 켜기, 동적 등록 켜기, 인가 경로 `/oauth/consent`, Site URL = 운영 Worker 주소 | **형**(대시보드) | 동의 화면에서 가상 회원으로 연결 1회 |
+| 2-10 | 회원판 앱: `node tools/prod/build-members.mjs --out /tmp/members --supabase-url … --publishable-key …` → **형 승인 후** main의 `members/`로 게시 → GitHub API로 서버 파일 sha 대조 | Claude | 게시 파일 sha = 묶음 sha, 라이브 앱 파일 변화 0 |
+| 2-11 | 로그 주 1회 점검 방법(7절) | Claude | — |
+
+마이그레이션 적용 순서(이름은 커넥터에 그대로):
+1. `diary_bridge` ← `20261122000000_diary_bridge.sql`
+2. `diary_import_preview` ← `20261122000100_diary_import_preview.sql`
+3. `diary_oauth_guard` ← `20261122000200_diary_oauth_guard.sql`
+4. `diary_auto_write` ← `20261123000000_diary_auto_write.sql`
+5. `diary_members` ← `20261130000000_diary_members.sql`
+6. `diary_client_links_grants` ← `20261211000000_diary_client_links_grants.sql` (이번에 추가)
+
+커넥터는 적용 시각을 버전으로 붙인다. 나중에 CLI `supabase db push`를 쓰면 먼저 `supabase migration repair`로 파일 버전에 맞춘다(시험 서버와 같은 사정).
+
+## 3. 스키마·권한 지문 기대값
+
+`tools/prod/10-schema-fingerprint.sql`(읽기 전용)을 운영 서버에서 실행해 아래와 같아야 한다.
+기준: 로컬 PostgreSQL에 마이그레이션 6개 적용(2026-12-11). 시험 서버는 6번째가 없어서 `table_grants`의 client 연결 줄만 다르고 나머지는 같음을 확인함.
+
+| 항목 | 기대값 |
+|---|---|
+| diary_tables / rls_on / rls_off_tables | 8 / 8 / (없음) |
+| policies / policies_md5 | 26 / `0399bc94d005990c89aeb54a73c18079` |
+| anon_table_grants / anon_function_grants | 0 / 0 |
+| table_grants | `diary_agent_links:authenticated:SELECT ; diary_client_links:authenticated:SELECT ; diary_events:authenticated:DELETE,SELECT ; diary_import_requests:authenticated:SELECT ; diary_invite_uses:supabase_auth_admin:INSERT,SELECT ; diary_invites:supabase_auth_admin:SELECT,UPDATE ; diary_pending_events:authenticated:SELECT ; diary_signup_allow:supabase_auth_admin:SELECT` |
+| column_grants_md5 | `1f5f5bb99c513d8ef0b3f40e3c061ecf` |
+| functions / security_definer_functions / functions_md5 | 40 / 0 / `01b560064f7ea83025b793790987ac42` |
+| function_grants_md5 | `ae92b4087132d2d0ace1755431193f09` |
+| triggers / triggers_md5 | 5 / `3c7d449fb183e25601636eced994f8af` |
+| diary_migrations | 6 |
+
+이번에 찾은 것: 시험 서버 `diary_client_links`에 Supabase 기본 권한(anon·authenticated 모두 ALL)이 남아 있다.
+RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변경을 막아 실제 노출은 없었지만, 열 단위 제한이 무의미했다.
+6번째 마이그레이션이 다른 표와 같은 방식으로 바로잡는다. 시험 서버에 적용할지는 형 확인 뒤(데이터는 건드리지 않음, 피클 연결은 이 표를 쓰지 않음).
+
+## 4. Auth 대시보드 설정(형)
+
+| 설정 | 값 | 확인 |
+|---|---|---|
+| Sign In / Providers → Email | 켜기, 이메일 확인 켜기 | — |
+| 익명 로그인 | 끄기 | 대시보드 |
+| Auth Hooks → Before User Created | Postgres 함수 `public.diary_before_user_created` | 초대 코드 없이 가입 → 거부 |
+| 유출 비밀번호 차단(Password security) | 켜기(Pro 전용) | `get_advisors` security 0건 |
+| 비밀번호 최소 길이 | 8자 이상 | — |
+| JWT 서명 키 | 비대칭(ECC P-256 또는 RSA) 사용 중인지 | Worker는 JWKS로만 검증 |
+| URL Configuration → Site URL | 운영 Worker 주소(OAuth 동의 화면용) | — |
+| Redirect URLs | `https://luke777-cpu.github.io/parkinson/members/**` | 비밀번호 재설정 메일 링크가 회원판으로 돌아옴 |
+| OAuth Server | 켜기, 동적 등록 켜기, 인가 경로 `/oauth/consent` | 2-9 |
+| SMTP | 3·4단계 전에 결정: 사용자 SMTP(비밀번호는 형이 대시보드에만 입력) 또는 메일 확인 끄기. 기본 메일은 조직 팀원에게만 감 | 가족 계정으로 재설정 메일 수신 |
+
+관리자 계정 만들기: 형 본인은 `diary_signup_allow`에 이메일을 넣은 뒤 가입(초대 코드 불필요). 초대는 `select public.diary_admin_create_invite('메모', 1, 14);`(코드는 한 번만 보임).
+
+## 5. 백업과 복원 연습
+
+- 매일 백업: Pro에서 자동, 최근 7일. 대시보드 Database → Backups.
+- 복원 연습(월 1회, 통과 조건에 1회 필요):
+  1. 운영 서버에서 `10-schema-fingerprint.sql`과 `30-records-fingerprint.sql`(형 uuid, 구간 전체)을 실행해 값을 적어 둔다(건수·지문만, 기록 내용은 안 봄).
+  2. **형**: Database → Backups → *Restore to a New Project* → 가장 최근 백업 선택 → 비용 안내 확인 후 복원(새 프로젝트가 생김, 같은 서울 지역).
+  3. 복제본에서 같은 두 스크립트를 실행 → 1과 비교. 백업 시각 이후 기록은 빠지므로 `UNTIL`을 백업 시각으로 맞춰 다시 비교.
+  4. 복제본에 연결된 것은 없지만, 확인 뒤 **바로 삭제**(삭제는 형 확인). 시간 단위 과금이라 1시간 안에 끝내면 몇 센트.
+- 제자리 복원(Restore in place)은 연습에 쓰지 않는다(서비스가 멈추고 현재 기록을 덮음). 실제 사고 때만, 형 결정으로.
+
+## 6. 실제 기록 이전(승인 지점 3 — 계획서 4단계 1번, 절차만 준비)
+
+대상: 시험 서버 형 계정의 확정 기록(2026-12-11 기준 407건: 바로 기록 358, 승인 기록 48, 앱 업로드 1, 약 176 KB).
+옮기지 않는 것: 요청 이력·가져오기 추적·AI 전용 계정 연결(운영에서는 형 본인 계정으로 AI를 새로 연결).
+
+1. 시험 서버에 남은 승인 대기 1건을 형이 앱에서 처리.
+2. 운영 서버에 형 계정 만들기(4절) → 운영 uuid 확인.
+3. **1차 이전**: 마감 시각 C1(UTC)을 정함 → `fill.py 31-export-staging.sql --owner <시험 uuid> --until=C1` 실행(읽기 전용) → 결과 `data`를 `fill.py 32-import-prod.sql --owner <운영 uuid> --expected N --data-file …`로 운영에 넣기. 하나라도 어긋나면 전부 되돌아감.
+4. **AI 전환**: 형이 피클 등 AI를 운영 Worker 주소로 다시 연결(본인 계정 승인). 시험 서버 연결은 바로 끊지 않음.
+5. **차이분 이전**: `--after=C1`로 다시 내보내 넣기(같은 id는 건너뜀 — 두 번 실행해도 중복 없음).
+6. **대조**: `30-records-fingerprint.sql`을 양쪽(각자 uuid, 구간 전체)에서 실행 → 11개 값 모두 같아야 함. 결과를 WORKLOG에 기록.
+7. 1~2주 사용 뒤 시험 서버 사본 삭제는 별도 형 승인(계획서 위험표).
+
+주의: 트리거가 `created_at`을 지금으로 바꾸므로 넣은 뒤 원본 값으로 되돌린다(스크립트가 함). 이전 직전 24시간 안의 바로 기록은 운영에서 24시간 취소가 안 될 수 있다 — 취소할 것은 이전 전에 시험 쪽에서.
+리허설(로컬, 가상 기록 301건 + 남의 기록 1건): 1차 251건 → 재실행 0건 추가 → 차이분 50건 → 지문 11개 값 일치, 남의 기록 제외, 해시가 다른 데이터는 전부 되돌림 확인. 이전 뒤 격리 시험(A·B)도 통과.
+
+## 7. 주 1회 로그 점검
+
+- Supabase: `get_advisors`(security·performance), Auth 로그의 로그인 실패 급증, API 4xx/5xx 건수(`query_logs`). 기록 내용은 보지 않는다.
+- Cloudflare: Worker 관측 로그는 개인정보 때문에 꺼 둠. 대시보드 Workers → yakhyo-mcp → Metrics의 요청·오류 수만 본다. 문제 추적이 필요할 때만 형 PC에서 `npx wrangler tail --env production`을 잠깐.
+
+## 8. 통과 조건(계획서 2단계)
+
+- [ ] 운영 서버 지문 = 3절 기대값
+- [ ] 가상 회원 둘 격리 시험(A·B) 전부 기대대로, 실행 뒤 가상 계정 0
+- [ ] 보안 점검 경고 0건(유출 비밀번호 차단 켜짐)
+- [ ] 초대 코드 없는 가입 거부
+- [ ] 복원 연습 1회 성공(지문 일치)
+- [ ] 운영 Worker `/healthz` 정상, 동의 화면에서 가상 회원 연결 1회
+- [ ] 배포 완료는 GitHub API로 서버 파일 sha를 대조한 뒤에만 말함
+
+## 9. 되돌리기
+
+- 마이그레이션: 표 삭제 대신 후속 마이그레이션. 빈 운영 서버면 프로젝트를 지우고 다시 만들어도 됨(형 확인).
+- Worker: `npx wrangler deployments list --env production` → `npx wrangler rollback <VERSION_ID> --env production`.
+- 기록 이전: 이전 전 운영 서버에 형 기록이 없으므로, 실패하면 트랜잭션이 통째로 되돌아감. 끝난 뒤 문제가 보이면 운영의 형 기록만 지우고(형 확인) 다시 넣음 — 시험 서버 원본은 그대로.

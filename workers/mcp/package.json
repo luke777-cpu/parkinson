@@ -12,7 +12,10 @@
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.ts",
     "dev": "wrangler dev --env staging",
-    "deploy:staging:dry": "wrangler deploy --env staging --dry-run --outdir dist"
+    "deploy:staging:dry": "wrangler deploy --env staging --dry-run --outdir dist",
+    "deploy:prod:check": "node ../../tools/prod/check-worker-config.mjs",
+    "deploy:prod:dry": "npm run deploy:prod:check && wrangler deploy --env production --dry-run --outdir dist",
+    "deploy:prod": "npm run deploy:prod:check && wrangler deploy --env production"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
