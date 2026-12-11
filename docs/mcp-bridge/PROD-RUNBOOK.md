@@ -65,7 +65,7 @@ Supabase Pro는 **조직 단위** 요금제다. 지금 조직(luke777-cpu's Org)
 | 2-7 | 백업: Pro 일일 백업 자동(7일 보관). 복원 연습 1회(5절) | 형(대시보드 클릭) + Claude(지문 대조) | 복제본 지문 = 원본 지문 |
 | 2-8 | 운영 Worker: `wrangler.toml` `[env.production]` 두 값(URL·publishable key)을 운영 값으로 → `npm run deploy:prod:check` → `npm run deploy:prod:dry` → **형 승인 후** 형 PC에서 `npm run deploy:prod` | Claude(값·점검) / **형**(배포, Cloudflare는 여기서 접속 불가) | `https://yakhyo-mcp.luke777-cpu.workers.dev/healthz` → `{"ok":true}` |
 | 2-9 | Supabase OAuth 서버: 켜기, 동적 등록 켜기, 인가 경로 `/oauth/consent`, Site URL = 운영 Worker 주소 | **형**(대시보드) | 동의 화면에서 가상 회원으로 연결 1회 |
-| 2-10 | 회원판 앱: `node tools/prod/build-members.mjs --out /tmp/members --supabase-url … --publishable-key …` → **형 승인 후** main의 `members/`로 게시 → GitHub API로 서버 파일 sha 대조 | Claude | 게시 파일 sha = 묶음 sha, 라이브 앱 파일 변화 0 |
+| 2-10 | 회원판 앱: `node tools/prod/build-members.mjs --out /tmp/members --supabase-url … --publishable-key …` → **형 승인 후** main의 `easteregg/members/`로 게시 → GitHub API로 서버 파일 sha 대조 | Claude | 게시 파일 sha = 묶음 sha, 라이브 앱 파일 변화 0 |
 | 2-11 | 로그 주 1회 점검 방법(7절) | Claude | — |
 
 마이그레이션 적용 순서(이름은 커넥터에 그대로):
@@ -110,7 +110,7 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 | 비밀번호 최소 길이 | 8자 이상 | — |
 | JWT 서명 키 | 비대칭(ECC P-256 또는 RSA) 사용 중인지 | Worker는 JWKS로만 검증 |
 | URL Configuration → Site URL | 운영 Worker 주소(OAuth 동의 화면용) | — |
-| Redirect URLs | `https://luke777-cpu.github.io/parkinson/members/**` | 비밀번호 재설정 메일 링크가 회원판으로 돌아옴 |
+| Redirect URLs | `https://luke777-cpu.github.io/parkinson/easteregg/members/**` | 비밀번호 재설정 메일 링크가 회원판으로 돌아옴 |
 | OAuth Server | 켜기, 동적 등록 켜기, 인가 경로 `/oauth/consent` | 2-9 |
 | SMTP | 3·4단계 전에 결정: 사용자 SMTP(비밀번호는 형이 대시보드에만 입력) 또는 메일 확인 끄기. 기본 메일은 조직 팀원에게만 감 | 가족 계정으로 재설정 메일 수신 |
 
@@ -206,10 +206,15 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 - 운영 Worker: `check-worker-config.mjs` 통과, `npm run deploy:prod:dry` 빌드 성공, Worker 시험 61개 통과.
 
 형 승인 뒤 순서:
-1. 회원판 게시: `node tools/prod/build-members.mjs --out /tmp/members --supabase-url https://hvfqujnazjlofjcxbeft.supabase.co --publishable-key sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA` → main `members/`에 Contents API로 파일마다 8초 간격 PUT → 서버 blob sha = 로컬 sha 대조, Pages 빌드 built 확인. 라이브 루트·sw.js는 건드리지 않음.
+1. 회원판 게시: `node tools/prod/build-members.mjs --out /tmp/members --supabase-url https://hvfqujnazjlofjcxbeft.supabase.co --publishable-key sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA` → main `easteregg/members/`에 게시(Contents API 쓰기가 막혀 git push로 커밋 a53bad9) → 서버 blob sha = 로컬 sha 대조, Pages 빌드 built 확인. 라이브 루트·sw.js는 건드리지 않음.
 2. 운영 Worker 배포(형 PC): `git fetch origin && git checkout claude/project-thread-q6k4fw && git pull` → `cd workers/mcp && npm ci` → `npm run deploy:prod` → `https://yakhyo-mcp.luke777-cpu.workers.dev/healthz`가 `{"ok":true}`.
-3. 대시보드(형): Authentication → URL Configuration → Site URL을 `https://yakhyo-mcp.luke777-cpu.workers.dev`로, Redirect URLs에 `https://luke777-cpu.github.io/parkinson/members/**` 추가. 동의 화면이 운영 Worker에서 열리게 됨. 이미 연결된 AI(피클 등)는 staging Worker로 계속 쓰고, 토큰 갱신은 동의 화면을 거치지 않음.
+3. 대시보드(형): Authentication → URL Configuration → Site URL을 `https://yakhyo-mcp.luke777-cpu.workers.dev`로, Redirect URLs에 `https://luke777-cpu.github.io/parkinson/easteregg/members/**` 추가. 동의 화면이 운영 Worker에서 열리게 됨. 이미 연결된 AI(피클 등)는 staging Worker로 계속 쓰고, 토큰 갱신은 동의 화면을 거치지 않음.
 4. 확인: 형이 AI 하나를 `https://yakhyo-mcp.luke777-cpu.workers.dev/mcp`로 연결 → 동의 화면 이름이 '약효일지'(시험 표시 없음)인지.
 5. 초대 코드: 한 사람당 `select public.diary_admin_create_invite('별칭', 1, 14);` (코드는 한 번만 보임, 별칭에 이름·건강정보 넣지 않기). 코드는 메모·저장소·기억에 남기지 않는다.
 6. 안내 메일: 형 Gmail에서 형이 확인하고 보냄.
-7. 되돌리기: 회원판은 main `members/` 폴더 삭제 커밋, Worker는 `npx wrangler rollback <VERSION_ID> --env production`, Site URL은 staging Worker 주소로.
+7. 되돌리기: 회원판은 main `easteregg/members/` 폴더 삭제 커밋, Worker는 `npx wrangler rollback <VERSION_ID> --env production`, Site URL은 staging Worker 주소로.
+
+### 11-1. 게시 위치를 easteregg/members/로 바꾼 이유 (2026-12-12)
+- 라이브 `sw.js`(scope `/parkinson/`)가 `/parkinson/members/` 요청을 가로채 탐색 응답을 `./index.html`로 캐시함. 제외 목록은 `/challenge/` `/easteregg/` `/p1-lab/`뿐.
+- 그래서 회원판은 `https://luke777-cpu.github.io/parkinson/easteregg/members/`에 둠. 라이브 앱 파일·sw.js 변화 0.
+- 게시 커밋 a53bad9(main, 21파일). 서버 sha = 묶음 sha 확인, 브라우저로 화면과 cloud-config(stage prod) 열림 확인.
