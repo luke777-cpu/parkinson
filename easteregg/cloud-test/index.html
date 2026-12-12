@@ -300,7 +300,7 @@ body{font-size:calc(15px*var(--app-font-scale))}
 </style>
 </head>
 <body>
-<div style="position:sticky;top:0;z-index:9999;background:#7c3aed;color:#fff;text-align:center;font:600 13px system-ui;padding:6px 8px">클라우드 시험판 · 시험 서버(가상 기록 전용) · 라이브 약효일지와 기록이 분리돼 있어요</div>
+<div style="position:sticky;top:0;z-index:9999;background:#7c3aed;color:#fff;text-align:center;font:600 13px system-ui;padding:6px 8px">클라우드 시험판 · 운영 서버에 연결됨(실제 기록) · 라이브 약효일지와 기록이 분리돼 있어요</div>
 
 <header class="app-head">
   <div class="wrap">
@@ -675,7 +675,7 @@ body{font-size:calc(15px*var(--app-font-scale))}
     <div class="section-label" data-i18n="guide">안내</div>
     <div class="disclaimer" data-i18n-html="guideText">
       <b>약효일지는 증상과 약효 패턴을 기록·관찰하는 도구입니다.</b> 의학적 진단이나 처방을 대체하지 않습니다.
-      약물 용량·복용 간격 조정은 반드시 주치의와 상의하세요. 기록은 기본적으로 이 기기 안에만 저장됩니다. 설정의 '클라우드 연동(시험)'을 직접 켜고 로그인한 경우에만, 미리보기에서 고른 복약·상태·생활 기록이 시험 서버(Supabase)에 저장됩니다. 메모·약 목록·알림·설정은 보내지 않습니다.
+      약물 용량·복용 간격 조정은 반드시 주치의와 상의하세요. 기록은 기본적으로 이 기기 안에만 저장됩니다. 설정의 '클라우드 연동(시험)'을 직접 켜고 로그인한 경우에만, 미리보기에서 고른 복약·상태·생활 기록이 약효일지 운영 서버(Supabase, 서울)에 저장됩니다. 메모·약 목록·알림·설정은 보내지 않습니다.
     </div>
     <div class="section-label" data-i18n="medicalDisclaimerLabel">의료 고지</div>
     <div class="disclaimer" data-i18n-html="medicalDisclaimer">
@@ -743,7 +743,7 @@ const I18N = {
     data:"데이터", backupExport:"⬇ 백업 내보내기", backupImport:"⬆ 불러오기",
     screen:"화면", darkScreen:"어두운 화면", toggleBtn:"전환",
     guide:"안내",
-    guideText:"<b>약효일지는 증상과 약효 패턴을 기록·관찰하는 도구입니다.</b> 의학적 진단이나 처방을 대체하지 않습니다. 약물 용량·복용 간격 조정은 반드시 주치의와 상의하세요. 기록은 기본적으로 이 기기 안에만 저장됩니다. 설정의 '클라우드 연동(시험)'을 직접 켜고 로그인한 경우에만, 미리보기에서 고른 복약·상태·생활 기록이 시험 서버(Supabase)에 저장됩니다. 메모·약 목록·알림·설정은 보내지 않습니다.",
+    guideText:"<b>약효일지는 증상과 약효 패턴을 기록·관찰하는 도구입니다.</b> 의학적 진단이나 처방을 대체하지 않습니다. 약물 용량·복용 간격 조정은 반드시 주치의와 상의하세요. 기록은 기본적으로 이 기기 안에만 저장됩니다. 설정의 '클라우드 연동(시험)'을 직접 켜고 로그인한 경우에만, 미리보기에서 고른 복약·상태·생활 기록이 약효일지 운영 서버(Supabase, 서울)에 저장됩니다. 메모·약 목록·알림·설정은 보내지 않습니다.",
     resetAll:"모든 기록 삭제",
     lang:"언어", langDesc:"한국어 / English",
     navToday:"오늘", navLog:"기록", navTrend:"추이", navCurve:"곡선", navSim:"시뮬", navReport:"보고서", navSet:"설정",

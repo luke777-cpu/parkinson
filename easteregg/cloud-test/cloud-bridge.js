@@ -708,7 +708,7 @@ function renderPreview(box){
   var up = el("cbUpload"); if(up) up.onclick = function(){
     var picks = Array.prototype.filter.call(document.querySelectorAll(".cbPick"), function(c){ return c.checked; }).map(function(c){ return p.add[+c.dataset.i].item; });
     if(!picks.length) return;
-    if(!confirm(tr(picks.length+"건을 시험 서버에 추가할까요? 로컬 기록은 바뀌지 않아요.","Add "+picks.length+" records to the test server? Local data is unchanged."))) return;
+    if(!confirm(tr(picks.length+"건을 약효일지 운영 서버에 추가할까요? 로컬 기록은 바뀌지 않아요.","Add "+picks.length+" records to the Yakhyo server? Local data is unchanged."))) return;
     var s = getSession(); if(!s) return;
     makePlan(s.user_id, picks);
     resumeUpload();
