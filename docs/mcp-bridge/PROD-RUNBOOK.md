@@ -223,7 +223,9 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 읽기 전용 도구 `get_checkin_schedule` 하나 추가. DB 변경 없음(기존 `diary_events` 본인 읽기 권한만 씀). Worker만 다시 올리면 됨.
 1. 형 PC: `git fetch origin && git checkout claude/project-thread-2ivrda && git pull`
 2. `cd workers/mcp && npm ci && npm test` (시험 통과 확인)
-3. 피클이 쓰는 Worker: `npx wrangler deploy --env staging`
-4. 운영 이름 Worker(`yakhyo-mcp`)를 이미 올렸다면 같이: `npm run deploy:prod`
+3. 시험 Worker: `npx wrangler deploy --env staging`
+4. 정식 Worker(`yakhyo-mcp`, 피클이 2026-12-13 기준 연결된 곳): `npm run deploy:prod`. 출력에 RESOURCE_NAME "약효일지"와 "Uploaded yakhyo-mcp"가 보여야 함. 그냥 `npx wrangler deploy`(--env 없음)는 값 없는 Worker로 덮어쓰므로 쓰지 않는다.
 5. 확인: `https://yakhyo-mcp-staging.luke777-cpu.workers.dev/healthz` → `{"ok":true}`. 피클에 "약효일지 도구 목록 다시 읽고 오늘 물어볼 시각 알려 줘"라고 해서 `get_checkin_schedule`이 보이는지.
 6. 되돌리기: `npx wrangler deployments list --env staging` → `npx wrangler rollback <VERSION_ID> --env staging`.
+
+- 2026-12-13 실행: staging 16b81c40, 정식 0e767fab(브랜치 claude/project-thread-2ivrda). 그 전 06:13 정식에 예전 코드(q6k4fw)가 한 번 올라감. 형 PC(윈도) `npm test`의 headers-helper 파일 권한 시험 1개는 윈도에서 늘 실패(무관).
