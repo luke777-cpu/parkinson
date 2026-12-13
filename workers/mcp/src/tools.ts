@@ -12,8 +12,9 @@ import {
 import { DAY_MS, parseRfc3339, seoulDayStart, toSeoulIso } from "./time.js";
 import { dataApi, DataApiError, type DataApiEnv } from "./supabase.js";
 import { weeklySummary, type AnalysisEvent } from "./analysis.js";
+import { MAX_QUESTIONS, MIN_SPACING_MIN, QUESTION_FOLLOW_UP, QUESTION_TEXT, QUIET_END_MIN, QUIET_START_MIN, planQuestions, type PlanMed, type PlanState } from "./checkin.js";
 
-export interface ToolContext { env: DataApiEnv; token: string; ownerId: string; scopes: string[]; fetchImpl?: typeof fetch }
+export interface ToolContext { env: DataApiEnv; token: string; ownerId: string; scopes: string[]; fetchImpl?: typeof fetch; now?: () => number }
 
 const requestId = z.string().regex(/^[A-Za-z0-9_.:-]{8,100}$/)
   .describe("재시도 시 같은 값을 다시 보내는 요청 키(8~100자, 영숫자 _ . : -). 같은 키로 다른 내용을 보내면 CONFLICT");
@@ -22,6 +23,7 @@ const occurredAt = z.string()
   .refine((s) => { const t = parseRfc3339(s)!; return t <= Date.now() + 10 * 60_000 && t >= Date.UTC(2000, 0, 1); }, "미래이거나 너무 오래된 시각입니다")
   .describe("사용자가 명시한 발생 시각. 오프셋 포함 RFC 3339. 시각을 모르면 사용자에게 묻고 추정하지 마세요");
 const sourceTz = z.string().regex(/^[A-Za-z0-9_+/-]{1,64}$/).optional().describe(`기록 시간대(IANA). 기본 ${TIMEZONE}`);
+const CHECKIN_ROW_LIMIT = 400;
 const dateStr = z.string().refine((s) => seoulDayStart(s) !== null, "YYYY-MM-DD 형식의 실제 날짜여야 합니다");
 
 const ok = (data: unknown): CallToolResult => ({
@@ -226,6 +228,67 @@ export function buildServer(ctx: ToolContext): McpServer {
       const events: AnalysisEvent[] = rows.map((r) => ({ id: r.id, kind: r.kind, t: Date.parse(r.occurred_at), payload: r.kind === "state" ? { state: r.state } : {} }));
       const endDate = new Date(end + 9 * 3600_000).toISOString().slice(0, 10);
       return ok(weeklySummary(events, { windowStart: start, windowEnd: end, startLabel: a.start_date, endLabel: endDate, truncated, rowLimit: WEEKLY_ROW_LIMIT }));
+    });
+  });
+
+  server.registerTool("get_checkin_schedule", {
+    title: "오늘 물어볼 시각과 질문",
+    description: "사용자의 하루 복약 기록(아직 기록 전이면 전날 같은 시각 복용을 예정으로 봄)과 약효일지 앱과 같은 약 곡선 계산으로, 그날 상태를 물어볼 시각과 질문을 돌려줍니다. 읽기 전용이며 기록을 만들지 않습니다. " +
+      "쓰는 법: 매일 거는 안부 전화나 대화를 시작할 때마다 부르세요(복약 기록이 늘면 시각이 바뀝니다). 통화 시각이 질문 창 안이면 그 질문을 하고, 통화 시각을 정할 수 있으면 next.at 근처에 거세요. status가 upcoming인 항목은 ask_between 안에 question을 그대로 묻고, 대답은 add_state로 대답한 실제 시각에 기록하세요(점수·상태는 사용자가 말한 그대로, 모르면 비움). recorded는 이미 기록이 있어 묻지 않아도 되고, passed는 지나간 시각입니다. " +
+      "하루 최대 6번, 22시 이후와 06시 이전은 묻지 않습니다. 왜 이 시각인지(약효 예상)나 예상 점수는 사용자에게 말하지 마세요(대답이 예측 쪽으로 끌려갑니다). 약·용량 변경을 권하지 마세요.",
+    inputSchema: z.strictObject({
+      date: dateStr.optional().describe("YYYY-MM-DD (Asia/Seoul). 생략하면 오늘"),
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async (a) => {
+    const need = needScope(ctx, "read"); if (need) return need;
+    const nowMs = ctx.now ? ctx.now() : Date.now();
+    const date = a.date ?? new Date(nowMs + 9 * 3600_000).toISOString().slice(0, 10);
+    const start = seoulDayStart(date)!;
+    const todayStart = seoulDayStart(new Date(nowMs + 9 * 3600_000).toISOString().slice(0, 10))!;
+    if (start > todayStart + DAY_MS) return fail("INVALID_INPUT", "내일까지만 만들 수 있습니다");
+    return guard(async () => {
+      const rows = await dataApi(ctx.env, ctx.token, "GET",
+        `/diary_events?select=id,kind,occurred_at,payload&user_id=eq.${ctx.ownerId}&kind=in.(med,state)` +
+        `&occurred_at=gte.${encodeURIComponent(new Date(start - DAY_MS).toISOString())}&occurred_at=lt.${encodeURIComponent(new Date(start + DAY_MS).toISOString())}` +
+        `&order=occurred_at.asc,id.asc&limit=${CHECKIN_ROW_LIMIT + 1}`, undefined, { fetchImpl: ctx.fetchImpl }) as EventRow[];
+      const truncated = rows.length > CHECKIN_ROW_LIMIT;
+      if (truncated) rows.length = CHECKIN_ROW_LIMIT;
+      const meds: PlanMed[] = [];
+      const states: PlanState[] = [];
+      for (const r of rows) {
+        const t = Date.parse(r.occurred_at);
+        const dayOffset = t < start ? -1 : 0;
+        const min = Math.floor((t - (start + dayOffset * DAY_MS)) / 60_000);
+        if (r.kind === "med" && typeof r.payload.drug === "string") {
+          meds.push({ drug: r.payload.drug, dose_mg: typeof r.payload.dose_mg === "number" ? r.payload.dose_mg : null, min, dayOffset });
+        } else if (r.kind === "state" && dayOffset === 0) states.push({ min, state: String(r.payload.state ?? "") });
+      }
+      const plan = planQuestions(meds, states, (nowMs - start) / 60_000);
+      const iso = (min: number) => toSeoulIso(start + min * 60_000);
+      const hm = (min: number) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+      const checkins = plan.questions.map((q) => ({
+        at: iso(q.at_min), ask_between: { from: iso(q.window_start_min), to: iso(q.window_end_min) },
+        status: q.status, question: QUESTION_TEXT, follow_up: QUESTION_FOLLOW_UP,
+        reason_code: q.purpose,
+        about_dose: { taken_at: iso(q.dose.at_min), basis: q.dose.basis, drugs: q.dose.drugs },
+      }));
+      const notes = [
+        "질문 시각은 앱과 같은 약 곡선 계산으로 골랐습니다. 시각을 고르는 데만 쓰고 예상 점수는 내보내지 않습니다.",
+        "about_dose.basis가 expected인 항목은 오늘 아직 기록되지 않아 전날 같은 시각 복용을 예정으로 본 것입니다. 실제 복용이 기록되면 다시 부를 때 시각이 바뀝니다.",
+      ];
+      if (plan.unrecognized.length) notes.push("unrecognized_drugs의 약은 이름을 알아보지 못해 계산에서 뺐습니다.");
+      if (!checkins.length) notes.push("레보도파류 복용 기록이나 전날 복용 기록이 없어 질문 시각을 만들지 못했습니다.");
+      if (truncated) notes.push(`조회 상한(${CHECKIN_ROW_LIMIT}건)에 도달해 일부 기록이 빠졌을 수 있습니다.`);
+      return ok({
+        date, timezone: TIMEZONE, generated_at: toSeoulIso(nowMs),
+        rules: { max_per_day: MAX_QUESTIONS, no_questions_from: hm(QUIET_START_MIN), no_questions_before: hm(QUIET_END_MIN), min_spacing_min: MIN_SPACING_MIN },
+        next: checkins.find((c) => c.status === "upcoming") ?? null,
+        checkins,
+        unrecognized_drugs: plan.unrecognized,
+        skipped: plan.skipped,
+        notes,
+      });
     });
   });
 

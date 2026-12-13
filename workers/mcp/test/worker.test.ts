@@ -27,7 +27,7 @@ async function token(o: { sub?: string; iss?: string; aud?: string; role?: strin
 }
 
 interface Call { path: string; body: unknown }
-function fakeSupabase(opts: { link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean } = {}) {
+function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean } = {}) {
   const calls: Call[] = [];
   let left429 = opts.status429 ?? 0;
   const pending = new Map<string, { id: string; hash: string }>();
@@ -40,7 +40,7 @@ function fakeSupabase(opts: { link?: boolean; pendingConflict?: boolean; events?
     if (left429-- > 0) return new Response("{}", { status: 429, headers: { "retry-after": "0" } });
     if (u.pathname.endsWith("/rpc/my_principal")) {
       if (opts.noPrincipal) return Response.json({ code: "PGRST202", message: "Could not find the function" }, { status: 404 });
-      return Response.json(opts.link === false ? [] : [{ kind: "client", owner_id: OWNER, scopes: ["read", "request_write"], expires_at: "2099-01-01T00:00:00Z", label: "Claude", auto_write: false }]);
+      return Response.json(opts.link === false ? [] : [{ kind: "client", owner_id: OWNER, scopes: opts.scopes ?? ["read", "request_write"], expires_at: "2099-01-01T00:00:00Z", label: "Claude", auto_write: false }]);
     }
     if (u.pathname.endsWith("/rpc/my_agent_link")) {
       return Response.json(opts.link === false ? [] : [{ owner_id: OWNER, scopes: ["read", "request_write"], expires_at: "2099-01-01T00:00:00Z" }]);
@@ -63,12 +63,12 @@ function fakeSupabase(opts: { link?: boolean; pendingConflict?: boolean; events?
 }
 
 const rpc = (method: string, params: unknown = {}, id = 1) => ({ jsonrpc: "2.0", id, method, params });
-async function post(body: unknown, o: { tok?: string | null; headers?: Record<string, string>; fake?: ReturnType<typeof fakeSupabase> } = {}) {
+async function post(body: unknown, o: { tok?: string | null; headers?: Record<string, string>; fake?: ReturnType<typeof fakeSupabase>; now?: number } = {}) {
   const fake = o.fake ?? fakeSupabase();
   const tok = o.tok === undefined ? await token() : o.tok;
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream", ...o.headers };
   if (tok) headers.authorization = `Bearer ${tok}`;
-  const res = await handle(new Request("https://w.example.test/mcp", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }), env, { fetchImpl: fake.f, jwks });
+  const res = await handle(new Request("https://w.example.test/mcp", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }), env, { fetchImpl: fake.f, jwks, now: o.now === undefined ? undefined : () => o.now! });
   const text = await res.text();
   return { res, json: text ? JSON.parse(text) : null, fake };
 }
@@ -126,10 +126,12 @@ describe("MCP 프로토콜", () => {
     expect(json.result.capabilities.tools).toBeDefined();
     expect(res.headers.get("mcp-session-id")).toBeNull();
   });
-  it("tools/list → 5개 도구, 수정·삭제 도구 없음", async () => {
+  it("tools/list → 6개 도구, 수정·삭제 도구 없음", async () => {
     const { json } = await post(rpc("tools/list"));
     const names = json.result.tools.map((t: { name: string }) => t.name).sort();
-    expect(names).toEqual(["add_life_event", "add_medication", "add_state", "get_daily_log", "get_weekly_summary"]);
+    expect(names).toEqual(["add_life_event", "add_medication", "add_state", "get_checkin_schedule", "get_daily_log", "get_weekly_summary"]);
+    const plan = json.result.tools.find((t: { name: string }) => t.name === "get_checkin_schedule");
+    expect(plan.annotations.readOnlyHint).toBe(true);
     const med = json.result.tools.find((t: { name: string }) => t.name === "add_medication");
     expect(med.inputSchema.additionalProperties).toBe(false);
   });
@@ -270,5 +272,54 @@ describe("조회 도구", () => {
     expect(r.data.data.truncated).toBe(true);
     expect(r.data.data.state_observations).toBe(1000);
     expect(r.data.notes.join(" ")).toMatch(/조회 상한/);
+  });
+});
+
+describe("질문 일정 도구", () => {
+  // 가상 기록: 전날(11/19) 서방 레보도파 세 번, 오늘(11/20) 아침 한 번 기록
+  const ev = (i: number, iso: string, kind: string, payload: unknown) => ({ id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, kind, occurred_at: iso, payload, source: "x" });
+  const events = [
+    ev(1, "2026-11-18T22:30:00Z", "med", { drug: "퍼킨 CR", dose_mg: 100 }), // 11/19 07:30 KST
+    ev(2, "2026-11-19T03:15:00Z", "med", { drug: "퍼킨 CR", dose_mg: 100 }), // 11/19 12:15
+    ev(3, "2026-11-19T08:00:00Z", "med", { drug: "퍼킨 CR", dose_mg: 100 }), // 11/19 17:00
+    ev(4, "2026-11-19T22:40:00Z", "med", { drug: "퍼킨 CR", dose_mg: 100 }), // 11/20 07:40
+    ev(5, "2026-11-19T22:41:00Z", "state", { state: "off", output: 20 }),
+  ];
+  const now = Date.parse("2026-11-20T08:00:00+09:00");
+
+  it("본인 기록만, 전날~오늘 범위로 읽고 쓰기 호출은 없다", async () => {
+    const { json, fake } = await post(toolCall("get_checkin_schedule", {}), { fake: fakeSupabase({ events }), now });
+    const r = parseResult(json);
+    expect(r.isError).toBe(false);
+    const q = decodeURIComponent(fake.calls.find((c) => c.path.includes("diary_events"))!.path);
+    expect(q).toContain(`user_id=eq.${OWNER}`);
+    expect(q).toContain("occurred_at=gte.2026-11-18T15:00:00.000Z");
+    expect(q).toContain("occurred_at=lt.2026-11-20T15:00:00.000Z");
+    expect(fake.calls.some((c) => /create_|rpc\/(?!my_principal|my_agent_link)/.test(c.path))).toBe(false);
+    expect(r.data.date).toBe("2026-11-20");
+    expect(r.data.checkins.length).toBeGreaterThan(0);
+    expect(r.data.checkins.length).toBeLessThanOrEqual(6);
+    for (const c of r.data.checkins) {
+      expect(c.at).toMatch(/^2026-11-20T(0[6-9]|1\d|2[01]):\d{2}:00\+09:00$/);
+      expect(c.question).toMatch(/0점부터 100점/);
+    }
+    expect(r.data.checkins[0].about_dose.taken_at).toBe("2026-11-20T07:40:00+09:00");
+    expect(r.data.checkins[0].about_dose.basis).toBe("recorded");
+    expect(r.data.checkins.some((c: { about_dose: { basis: string } }) => c.about_dose.basis === "expected")).toBe(true);
+    expect(r.data.next.status).toBe("upcoming");
+    // 예상 점수(곡선 값)는 내보내지 않는다
+    expect(JSON.stringify(r.data)).not.toMatch(/"(val|value|score|predicted|curve|led)"/);
+  });
+  it("read 권한이 없는 연결은 거부", async () => {
+    const r = parseResult((await post(toolCall("get_checkin_schedule", {}), { fake: fakeSupabase({ events, scopes: ["request_write"] }), now })).json);
+    expect(r.isError).toBe(true);
+    expect(r.data.error.code).toBe("FORBIDDEN");
+  });
+  it("모레 이후 날짜는 거부, 기록이 없으면 빈 일정과 안내", async () => {
+    expect(parseResult((await post(toolCall("get_checkin_schedule", { date: "2026-11-22" }), { now })).json).data.error.code).toBe("INVALID_INPUT");
+    const r = parseResult((await post(toolCall("get_checkin_schedule", { date: "2026-11-21" }), { fake: fakeSupabase({ events: [] }), now })).json);
+    expect(r.data.checkins).toEqual([]);
+    expect(r.data.next).toBeNull();
+    expect(r.data.notes.join(" ")).toMatch(/만들지 못했습니다/);
   });
 });

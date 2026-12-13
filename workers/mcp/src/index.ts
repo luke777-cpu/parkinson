@@ -23,7 +23,7 @@ export interface Env {
   RESOURCE_NAME?: string;
 }
 
-export interface Deps { fetchImpl?: typeof fetch; jwks?: JWTVerifyGetKey }
+export interface Deps { fetchImpl?: typeof fetch; jwks?: JWTVerifyGetKey; now?: () => number }
 
 const JSON_HDR = { "content-type": "application/json", "cache-control": "no-store" };
 
@@ -115,7 +115,7 @@ export async function handle(req: Request, env: Env, deps: Deps = {}): Promise<R
   }
   if (!link) return jsonRpcError(403, -32003, "Forbidden: no active AI link for this account (connect again from the AI app)");
 
-  const server = buildServer({ env, token: user.token, ownerId: link.owner_id, scopes: link.scopes, fetchImpl: deps.fetchImpl });
+  const server = buildServer({ env, token: user.token, ownerId: link.owner_id, scopes: link.scopes, fetchImpl: deps.fetchImpl, now: deps.now });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   try {
