@@ -41,6 +41,17 @@ Claude Code ──(Bearer: 에이전트 단기 토큰, headersHelper)──▶ C
 | `add_life_event` | `request_id`, `occurred_at`, `kind`, 유형별 목록 값 | 〃 |
 | `get_daily_log` | `date`, `cursor?`, `page_size?`(기본 50, 최대 100) | `(occurred_at, id)` 순 확정 기록 + `next_cursor` |
 | `get_weekly_summary` | `start_date` | 7일(서울 자정 기준) 집계 |
+| `get_checkin_schedule` | `date?`(생략하면 오늘, 내일까지) | 그날 상태를 물어볼 시각(`checkins[]`: `at`, `ask_between`, `status`, `question`)과 다음 질문(`next`). 읽기 전용 |
+
+### 질문 일정(`get_checkin_schedule`) 규칙
+연구 보고서 "약효일지로 파킨슨 치료를 돕는 새 방안 연구"의 방안 1(예측이 먼저 묻는 기록) 첫 실험 규칙.
+- 계산: 앱과 같은 `simulation-drugmodel.js` + `drug-dictionary.json`을 Worker에 그대로 묶어 복합곡선(0~100, 10분 격자)을 낸다. 서버에서 곡선을 따로 만들지 않는다.
+- 기준 복용: 레보도파류(direct_curve). 30분 안에 함께 먹은 것은 한 번. 오늘 아직 기록 안 된 복용은 전날 같은 약 같은 시각(±120분)을 "예정"(`basis: expected`)으로 본다. 지난 지 60분 넘은 예정은 건너뜀.
+- 복용마다 세 시각: 오른 폭 25%(signal), 90%(full_on), 꼭대기 뒤 절반까지 내려오는 시각의 30분 전(before_trough, 다음 복용이 먼저면 없음).
+- 하루 최대 6번, 22:00 이후·06:00 전 없음, 질문 사이 30분 이상. 넘치면 full_on → signal → before_trough 순.
+- 질문 창(시각 −15분~+20분) 근처(−20~+30분)에 상태 기록이 있으면 `recorded`, 창이 지났으면 `passed`.
+- 예상 점수·곡선 값은 내보내지 않는다(대답이 끌려가고, 보여 주면 치료 반응 예측). 약·용량 조언 없음. 기록을 만들지 않는다.
+- 서버 전용 이름 보충표(`src/simdrug.ts`): "퍼킨 CR/씨알/서방" → 시네메트 CR(LEVO_HBS), "마도파HBS" → 마도파 HBS. 앱에서는 회원이 성분 선택(개인 별칭)으로 잇는 이름이라 서버가 모름. 공용 사전에 넣으면 여기서 빼도 됨.
 
 허용 외 필드(자유 메모 포함)는 거부한다(`additionalProperties:false`). 같은 `request_id`+같은 정규화 내용 재전송은 기존 결과,
 다른 내용은 `CONFLICT`. 수정·삭제·SQL 도구는 없다.

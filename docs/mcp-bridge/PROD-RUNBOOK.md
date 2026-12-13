@@ -218,3 +218,12 @@ RLS 정책이 authenticated에만 있고 가드 트리거가 주인·범위 변�
 - 라이브 `sw.js`(scope `/parkinson/`)가 `/parkinson/members/` 요청을 가로채 탐색 응답을 `./index.html`로 캐시함. 제외 목록은 `/challenge/` `/easteregg/` `/p1-lab/`뿐.
 - 그래서 회원판은 `https://luke777-cpu.github.io/parkinson/easteregg/members/`에 둠. 라이브 앱 파일·sw.js 변화 0.
 - 게시 커밋 a53bad9(main, 21파일). 서버 sha = 묶음 sha 확인, 브라우저로 화면과 cloud-config(stage prod) 열림 확인.
+
+## 12. 질문 일정 도구 배포 (2026-12-14 준비, 브랜치 claude/project-thread-2ivrda) — 형 승인 뒤
+읽기 전용 도구 `get_checkin_schedule` 하나 추가. DB 변경 없음(기존 `diary_events` 본인 읽기 권한만 씀). Worker만 다시 올리면 됨.
+1. 형 PC: `git fetch origin && git checkout claude/project-thread-2ivrda && git pull`
+2. `cd workers/mcp && npm ci && npm test` (시험 통과 확인)
+3. 피클이 쓰는 Worker: `npx wrangler deploy --env staging`
+4. 운영 이름 Worker(`yakhyo-mcp`)를 이미 올렸다면 같이: `npm run deploy:prod`
+5. 확인: `https://yakhyo-mcp-staging.luke777-cpu.workers.dev/healthz` → `{"ok":true}`. 피클에 "약효일지 도구 목록 다시 읽고 오늘 물어볼 시각 알려 줘"라고 해서 `get_checkin_schedule`이 보이는지.
+6. 되돌리기: `npx wrangler deployments list --env staging` → `npx wrangler rollback <VERSION_ID> --env staging`.
