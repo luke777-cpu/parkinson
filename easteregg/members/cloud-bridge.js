@@ -18,6 +18,16 @@
 (function(){
 "use strict";
 
+var scope = window.AccountScope;
+if(!scope) throw new Error("ACCOUNT_SCOPE_REQUIRED");
+/* 계정 칸이 바뀌어 화면을 다시 열 때, 다음 화면에 보여 줄 안내(이 탭에만, 한 번). */
+var PENDING_KEY = "yakhyo_cloud_pending_ui_v1";
+function setPending(o){ try{ sessionStorage.setItem(PENDING_KEY, JSON.stringify(o)); }catch(e){} }
+function takePending(){ var o=null; try{ o=JSON.parse(sessionStorage.getItem(PENDING_KEY)); sessionStorage.removeItem(PENDING_KEY); }catch(e){} return o; }
+function confirmLogout(){
+  return confirm(tr("로그아웃하면 이 기기에서 손님 화면으로 바뀌어요. 이 계정의 기록은 지우지 않고, 같은 계정으로 다시 로그인하면 그대로 보여요. 로그아웃할까요?",
+    "Signing out switches this device to a guest view. This account's records stay and come back when you sign in again. Sign out?"));
+}
 var LOCAL_KEY = "yakhyo_log_v1";
 var ENABLED_KEY = "yakhyo_cloud_enabled_v1";
 var IDMAP_KEY = "yakhyo_cloud_idmap_v1";
@@ -70,7 +80,7 @@ function makeRawBackup(){
   if(raw==null) return Promise.reject(new Error("NO_LOCAL_DATA"));
   return sha256Hex(raw).then(function(h){
     return { format: BACKUP_FORMAT, format_version: BACKUP_FORMAT_VERSION, storage_key: LOCAL_KEY,
-      created_at: new Date().toISOString(), byte_length: utf8Bytes(raw).length, sha256: h, raw: raw };
+      account_scope:scope.scope, created_at: new Date().toISOString(), byte_length: utf8Bytes(raw).length, sha256: h, raw: raw };
   });
 }
 /* 검증만 한다. 통과해야 restoreRawBackup이 쓴다. */
@@ -80,20 +90,24 @@ function verifyRawBackup(text){
   if(!b || b.format!==BACKUP_FORMAT) return Promise.resolve({ok:false, reason:"FORMAT"});
   if(b.format_version!==BACKUP_FORMAT_VERSION) return Promise.resolve({ok:false, reason:"FORMAT_VERSION"});
   if(b.storage_key!==LOCAL_KEY) return Promise.resolve({ok:false, reason:"STORAGE_KEY"});
+  /* 다른 계정 칸에서 만든 백업은 막는다. 계정 표시가 없는 예전 백업은 화면에서 한 번 더 확인받고 지금 칸으로 복구한다. */
+  if(b.account_scope!==undefined && b.account_scope!==scope.scope) return Promise.resolve({ok:false, reason:"OTHER_ACCOUNT_BACKUP"});
   if(typeof b.raw!=="string") return Promise.resolve({ok:false, reason:"RAW_MISSING"});
   if(utf8Bytes(b.raw).length!==b.byte_length) return Promise.resolve({ok:false, reason:"BYTE_LENGTH"});
   return sha256Hex(b.raw).then(function(h){
     if(h!==b.sha256) return {ok:false, reason:"SHA256"};
     var d; try{ d=JSON.parse(b.raw); }catch(e){ return {ok:false, reason:"RAW_JSON"}; }
     if(!d || !Array.isArray(d.events)) return {ok:false, reason:"RAW_SHAPE"};
-    return {ok:true, backup:b, eventCount:d.events.length};
+    return {ok:true, backup:b, eventCount:d.events.length, untagged:b.account_scope===undefined};
   });
 }
 function restoreRawBackup(text){
   return verifyRawBackup(text).then(function(v){
     if(!v.ok) return v;
+    scope.assert(); scope.preserveCurrent();
     localStorage.setItem(LOCAL_KEY, v.backup.raw);
     var back = localStorage.getItem(LOCAL_KEY);
+    if(back===v.backup.raw && typeof load==="function" && typeof db!=="undefined")db=load();
     return back===v.backup.raw ? {ok:true, eventCount:v.eventCount} : {ok:false, reason:"WRITE_VERIFY"};
   });
 }
@@ -259,36 +273,56 @@ function classifyRemote(rows, localEvents){
 }
 /* 앱 메모리의 db(index.html의 전역)와 저장 경로를 그대로 쓴다. 직전 원문은 별도 키에 백업. */
 function importLocalEvents(evs){
+  if(!scope.valid()) return Promise.resolve({ok:false, reason:"ACCOUNT_CHANGED"});
   if(!evs.length) return Promise.resolve({ok:true, added:0});
-  var appDb = (typeof db!=="undefined") ? db : null; // eslint-disable-line no-undef
-  if(!appDb || !Array.isArray(appDb.events) || typeof save!=="function") return Promise.resolve({ok:false, reason:"APP_NOT_READY"}); // eslint-disable-line no-undef
-  var have = {}; appDb.events.forEach(function(e){ if(e && e.cloudId) have[e.cloudId] = true; });
-  var fresh = evs.filter(function(e){ return !have[e.cloudId]; });
-  /* 실제로 추가할 것이 없으면 백업도 덮어쓰지 않는다(직전 가져오기의 되돌리기 지점을 지킨다). */
+  var appDb = (typeof db!=="undefined") ? db : null;
+  if(!appDb || !Array.isArray(appDb.events) || typeof save!=="function") return Promise.resolve({ok:false, reason:"APP_NOT_READY"});
+  var have = new Set(appDb.events.filter(Boolean).map(function(e){return e.cloudId;}).filter(Boolean));
+  var fresh = evs.filter(function(e){ if(!e || !e.cloudId || have.has(e.cloudId))return false; have.add(e.cloudId); return true; });
   if(!fresh.length) return Promise.resolve({ok:true, added:0});
-  var raw = localStorage.getItem(LOCAL_KEY) || "";
-  return sha256Hex(raw).then(function(h){
-    try{ localStorage.setItem(IMPORT_BACKUP_KEY, JSON.stringify({ created_at:new Date().toISOString(), byte_length:utf8Bytes(raw).length, sha256:h, raw:raw })); }
-    catch(e){ return {ok:false, reason:"BACKUP_FAILED"}; }
-    fresh.forEach(function(e){ appDb.events.push(e); });
-    appDb.events.sort(function(a,b){ return a.ts-b.ts; });
-    save(); // eslint-disable-line no-undef
-    try{ if(typeof renderAll==="function") renderAll(); }catch(e){} // eslint-disable-line no-undef
-    var saved = []; try{ saved = JSON.parse(localStorage.getItem(LOCAL_KEY)).events; }catch(e){}
-    var ok = fresh.every(function(e){ return saved.some(function(x){ return x.cloudId===e.cloudId; }); });
-    return ok ? {ok:true, added:fresh.length} : {ok:false, reason:"WRITE_VERIFY"};
-  });
+  var raw = localStorage.getItem(LOCAL_KEY), originalEvents=appDb.events;
+  var memBefore=JSON.stringify(appDb);
+  return sha256Hex(raw===null?"":raw).then(function(h){
+    if(!scope.valid()) return {ok:false,reason:"ACCOUNT_CHANGED"};
+    if(appDb!==db || JSON.stringify(appDb)!==memBefore || localStorage.getItem(LOCAL_KEY)!==raw)
+      return {ok:false,reason:"LOCAL_CHANGED_RETRY"};
+    // Every snapshot belongs to the pinned account. Keep previous restore points too.
+    var next = originalEvents.concat(fresh).sort(function(a,b){return a.ts-b.ts;});
+    var afterRaw=JSON.stringify(Object.assign({},appDb,{events:next}));
+    var backup=JSON.stringify({account_scope:scope.scope,created_at:new Date().toISOString(),
+      byte_length:utf8Bytes(raw===null?"":raw).length,sha256:h,raw:raw,after_raw:afterRaw});
+    try{
+      var old=localStorage.getItem(IMPORT_BACKUP_KEY);
+      if(old!==null) localStorage.setItem(IMPORT_BACKUP_KEY+":"+crypto.randomUUID(),old);
+      localStorage.setItem(IMPORT_BACKUP_KEY,backup);
+      if(localStorage.getItem(IMPORT_BACKUP_KEY)!==backup) throw new Error("BACKUP_FAILED");
+    }catch(e){return {ok:false,reason:"BACKUP_FAILED"};}
+    appDb.events=next;
+    try{
+      save();
+      if(localStorage.getItem(LOCAL_KEY)!==afterRaw) throw new Error("WRITE_VERIFY");
+    }catch(e){ appDb.events=originalEvents; return {ok:false,reason:"WRITE_VERIFY"}; }
+    try{if(typeof renderAll==="function")renderAll();}catch(e){}
+    return {ok:true,added:fresh.length};
+  }).catch(function(){return {ok:false,reason:"IMPORT_FAILED"};});
 }
-/* 가져오기 직전 상태로 되돌리기(백업 검증 후). */
 function undoImport(){
-  var b; try{ b = JSON.parse(localStorage.getItem(IMPORT_BACKUP_KEY)); }catch(e){ b = null; }
-  if(!b || typeof b.raw!=="string") return Promise.resolve({ok:false, reason:"NO_BACKUP"});
-  return sha256Hex(b.raw).then(function(h){
-    if(h!==b.sha256 || utf8Bytes(b.raw).length!==b.byte_length) return {ok:false, reason:"BACKUP_CORRUPT"};
-    localStorage.setItem(LOCAL_KEY, b.raw);
+  if(!scope.valid())return Promise.resolve({ok:false,reason:"ACCOUNT_CHANGED"});
+  var b;try{b=JSON.parse(localStorage.getItem(IMPORT_BACKUP_KEY));}catch(e){b=null;}
+  if(!b || b.account_scope!==scope.scope || (b.raw!==null && typeof b.raw!=="string"))
+    return Promise.resolve({ok:false,reason:"NO_OWNED_BACKUP"});
+  var raw=b.raw===null?"":b.raw;
+  return sha256Hex(raw).then(function(h){
+    if(!scope.valid())return {ok:false,reason:"ACCOUNT_CHANGED"};
+    if(h!==b.sha256 || utf8Bytes(raw).length!==b.byte_length)return {ok:false,reason:"BACKUP_CORRUPT"};
+    if(localStorage.getItem(LOCAL_KEY)!==b.after_raw)return {ok:false,reason:"NEWER_RECORDS_PRESENT"};
+    scope.preserveCurrent();
+    if(b.raw===null)localStorage.removeItem(LOCAL_KEY);else localStorage.setItem(LOCAL_KEY,b.raw);
     localStorage.removeItem(IMPORT_BACKUP_KEY);
+    // Sync memory before caller's reload; no stale write window.
+    if(typeof load==="function" && typeof db!=="undefined")db=load();
     return {ok:true};
-  });
+  }).catch(function(){return {ok:false,reason:"UNDO_FAILED"};});
 }
 
 /* ---------- 네트워크 ---------- */
@@ -299,12 +333,16 @@ function setRemember(on){ try{ if(on) localStorage.removeItem(REMEMBER_KEY); els
 function readStored(st){ try{ return JSON.parse(st.getItem(SESSION_KEY)); }catch(e){ return null; } }
 function getSession(){ return readStored(sessionStorage) || (rememberOn() ? readStored(localStorage) : null); }
 function setSession(s){
+  scope.assert();
+  if(s && (typeof s.user_id!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(s.user_id)))throw new Error("INVALID_ACCOUNT");
   try{ sessionStorage.removeItem(SESSION_KEY); }catch(e){}
   try{ localStorage.removeItem(SESSION_KEY); }catch(e){}
-  if(!s) return;
-  var v = JSON.stringify(s);
-  if(rememberOn()){ try{ localStorage.setItem(SESSION_KEY, v); return; }catch(e){} }
-  sessionStorage.setItem(SESSION_KEY, v);
+  if(s){
+    var v=JSON.stringify(s), stored=false;
+    if(rememberOn()){try{localStorage.setItem(SESSION_KEY,v);stored=true;}catch(e){}}
+    if(!stored)sessionStorage.setItem(SESSION_KEY,v);
+  }
+  scope.afterSessionChange();
 }
 function netFetch(url, init){
   var ctrl = (typeof AbortController!=="undefined") ? new AbortController() : null;
@@ -345,6 +383,8 @@ function consumeAuthRedirect(){
   var q = new URLSearchParams(h.replace(/^#/, ""));
   try{ history.replaceState(null, "", appUrl()); }catch(e){}
   if(q.get("error_description")) return {error:q.get("error_description")};
+  if(q.get("type")==="recovery") setPending({mode:"newpw", msg:tr("새 비밀번호를 정하세요(설정 → 클라우드).","Set a new password (Settings → Cloud).")});
+  else setPending({msg:tr("이메일 인증이 끝나 로그인됐어요","Email confirmed and signed in")});
   var at = q.get("access_token"), rt = q.get("refresh_token"), exp = parseInt(q.get("expires_in")||"3600",10);
   if(!at || !rt) return null;
   var claims = {}; try{ claims = JSON.parse(atob(at.split(".")[1].replace(/-/g,"+").replace(/_/g,"/"))); }catch(e){}
@@ -356,37 +396,60 @@ function storeTokenResponse(j){
   setSession(s); return s;
 }
 function signIn(email, password){
-  return authCall("/token?grant_type=password", {email:email, password:password}).then(storeTokenResponse).then(function(sess){
-    /* 에이전트 전용 계정이면 알려 준다(서버도 승인·업로드를 막지만, 화면에서 먼저 안내). */
-    /* 폐기·만료된 연결이어도 에이전트 계정이면 자기 연결 행은 보인다(RLS) → 그것으로 판별 */
-    return api("GET", "/diary_agent_links?select=agent_id&agent_id=eq."+encodeURIComponent(sess.user_id)+"&limit=1").then(function(rows){
-      sess.is_agent = !!(rows && rows.length); setSession(sess); return sess;
-    }, function(){ return sess; });
+  scope.assert();
+  return authCall("/token?grant_type=password", {email:email,password:password}).then(function(j){
+    scope.assert();
+    var sess={ access_token:j.access_token,refresh_token:j.refresh_token,expires_at:j.expires_at,user_id:j.user&&j.user.id,email:j.user&&j.user.email };
+    if(!sess.user_id)throw new Error("INVALID_ACCOUNT");
+    var c=cfg();
+    return netFetch(c.url+"/rest/v1/diary_agent_links?select=agent_id&agent_id=eq."+encodeURIComponent(sess.user_id)+"&limit=1",{method:"GET",headers:{apikey:c.key,authorization:"Bearer "+sess.access_token}}).then(function(r){
+      if(!r.ok)throw new Error("ACCOUNT_TYPE_CHECK_FAILED");
+      return r.json();
+    }).then(function(rows){ sess.is_agent=!!(rows&&rows.length); }, function(){ /* 확인 실패해도 로그인은 진행(예전과 같음). 서버가 승인·업로드를 막는다. */ })
+    .then(function(){
+      scope.assert();
+      if(scope.scope!=="account:"+sess.user_id) setPending({msg:tr("로그인했어요","Signed in")});
+      setSession(sess); return sess;
+    });
   });
 }
 function ensureSession(){
-  var s = getSession();
-  if(!s) return Promise.reject(Object.assign(new Error("NO_SESSION"), {status:401}));
-  if(s.expires_at && s.expires_at*1000 > Date.now()+60000) return Promise.resolve(s);
-  return authCall("/token?grant_type=refresh_token", {refresh_token:s.refresh_token}).then(storeTokenResponse)
-    .catch(function(e){
-      /* 다른 탭이 먼저 새 토큰을 받아 저장했으면 그것을 쓴다(토큰 회전) */
-      var n = getSession();
-      if(n && n.refresh_token !== s.refresh_token && n.expires_at && n.expires_at*1000 > Date.now()+60000) return n;
-      if(e && e.status >= 400 && e.status < 500) setSession(null);
-      throw e;
-    });
+  if(!scope.valid())return Promise.reject(new Error("ACCOUNT_CHANGED"));
+  var s=getSession();
+  if(!s || scope.scope!=="account:"+s.user_id)return Promise.reject(Object.assign(new Error("NO_SESSION"),{status:401}));
+  if(s.expires_at && s.expires_at*1000>Date.now()+60000)return Promise.resolve(s);
+  return authCall("/token?grant_type=refresh_token",{refresh_token:s.refresh_token}).then(function(j){
+    scope.assert();
+    var current=getSession();if(!current || current.user_id!==s.user_id)throw new Error("ACCOUNT_CHANGED");
+    if(j.user && j.user.id!==s.user_id)throw new Error("ACCOUNT_CHANGED");
+    if(current.refresh_token!==s.refresh_token)return current;
+    var n={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:j.expires_at,user_id:s.user_id,email:s.email,is_agent:s.is_agent};
+    setSession(n);return n;
+  }).catch(function(e){
+    scope.assert();
+    var n=getSession();
+    if(n && n.user_id===s.user_id && n.refresh_token!==s.refresh_token && n.expires_at*1000>Date.now()+60000)return n;
+    if(e.status>=400&&e.status<500)setSession(null);
+    throw e;
+  });
 }
-function signOut(){
-  var s = getSession(), c = cfg(); setSession(null);
+/* opts.forget: 사용자가 '로그아웃'을 직접 눌렀을 때만 true → 다음부터 손님 칸(이 계정 기록은 지우지 않음).
+   클라우드 끄기·로그인 만료는 마지막 계정 칸에 머문다. */
+function signOut(opts){
+  var s = getSession(), c = cfg();
+  if(opts && opts.forget){ scope.forgetAccount(); setPending({msg:tr("로그아웃했어요. 같은 계정으로 다시 로그인하면 이 기기 기록이 그대로 보여요.","Signed out. Sign in with the same account to see this device's records again.")}); }
+  setSession(null);
   if(!s || !configured()) return Promise.resolve();
   return netFetch(c.url+"/auth/v1/logout", { method:"POST", headers:{ apikey:c.key, authorization:"Bearer "+s.access_token } }).catch(function(){});
 }
 function api(method, path, body){
+  if(!scope.valid())return Promise.reject(new Error("ACCOUNT_CHANGED"));
   return ensureSession().then(function(s){
+    scope.assert(); if(scope.scope!=="account:"+s.user_id)throw new Error("ACCOUNT_CHANGED");
     var c = cfg();
     return netFetch(c.url+"/rest/v1"+path, { method:method, headers:{ apikey:c.key, authorization:"Bearer "+s.access_token, "content-type":"application/json", accept:"application/json" }, body: body===undefined?undefined:JSON.stringify(body) })
       .then(function(r){ return r.text().then(function(t){ var j=null; try{ j=t?JSON.parse(t):null; }catch(e){}
+        scope.assert(); if(scope.scope!=="account:"+s.user_id)throw new Error("ACCOUNT_CHANGED");
         if(!r.ok){ var err=new Error((j&&j.message)||("HTTP_"+r.status)); err.status=r.status; throw err; } return j; }); });
   });
 }
@@ -412,6 +475,7 @@ function randomKey(){
   return "imp-" + Array.prototype.map.call(a, function(b){ return ("0"+b.toString(16)).slice(-2); }).join("");
 }
 function makePlan(uid, items){
+  scope.assert(); if(scope.scope!=="account:"+uid)throw new Error("ACCOUNT_CHANGED");
   var batches = [];
   for(var i=0;i<items.length;i+=BATCH_SIZE) batches.push({ request_key:randomKey(), items:items.slice(i,i+BATCH_SIZE), status:"pending", results:null });
   var st = { created_at:new Date().toISOString(), batches:batches };
@@ -419,9 +483,11 @@ function makePlan(uid, items){
 }
 /* 대기 중인 배치를 같은 요청 키·같은 항목으로 순서대로 보낸다. 중간 실패 시 그 지점에서 멈추고 다음에 재개. */
 function runPlan(uid, onProgress){
+  if(!scope.valid() || scope.scope!=="account:"+uid)return Promise.reject(new Error("ACCOUNT_CHANGED"));
   var st = readUpload(uid); if(!st) return Promise.resolve(null);
   var i = 0;
   function next(){
+    scope.assert();
     while(i<st.batches.length && st.batches[i].status==="done") i++;
     if(i>=st.batches.length) return Promise.resolve(st);
     var b = st.batches[i];
@@ -472,6 +538,7 @@ function todayIso(offsetDays){ var d=new Date(Date.now()+9*3600000+(offsetDays||
 function kstStart(dateStr){ return Date.parse(dateStr+"T00:00:00+09:00"); }
 
 function render(){
+  if(!scope.valid())return;
   var host = el("cloudBridgeCard"); if(!host) return;
   if(!configured()){
     host.innerHTML = '<div class="li"><div class="grow"><div class="name">'+cardTitle()+'</div><div class="meta">'+tr("이 빌드에는 클라우드 설정이 없어 꺼져 있어요. 기록은 이 기기에만 저장됩니다.","Not configured in this build. Records stay on this device.")+'</div></div></div>' + backupRowHtml();
@@ -482,6 +549,7 @@ function render(){
     tr("켜고 로그인하면 미리보기에서 고른 복약·상태·생활 기록만 "+serverWord(true)+"에 저장할 수 있어요. 자동으로 보내지는 기록은 없고, 메모·약 목록·알림·설정은 보내지 않아요. 연결한 AI 에이전트는 여기 저장된 기록을 읽고 추가 요청을 보낼 수 있어요(확정은 승인할 때만. ④에서 '바로 기록'을 켠 AI는 한도 안에서 바로 기록되고 24시간 안에 ⑥에서 취소할 수 있어요). 로그인해 두면 AI 기록은 이 기기 기록에 자동으로 추가돼요.","When on and signed in, only the med/state/life records you pick in the preview can be stored on "+serverWord(false)+". Nothing is sent automatically; notes, med list, reminders and settings are never sent. A linked AI agent can read the stored records and send add requests (confirmed only when you approve, unless you turn on direct recording for that AI in ④ — undo within 24h in ⑥). While signed in, AI records are added to this device automatically.")+' <a href="privacy.html" target="_blank" rel="noopener">'+tr("개인정보 처리방침","Privacy policy")+'</a>'+
     '</div></div><button class="btn ghost" id="cbToggle" style="width:auto">'+(on?tr("끄기","Turn off"):tr("켜기","Turn on"))+'</button></div>';
   h += backupRowHtml();
+  h += legacyRowHtml();
   if(on){
     if(!s){
       if(ui.mode==="signup"){
@@ -527,7 +595,7 @@ function render(){
           tr("승인·기록 올리기·연결 관리는 본인(사용자) 계정으로 로그인해야 해요. 로그아웃 후 다시 로그인하세요.","Approving, uploading and managing links need your own (user) account. Sign out and sign in again.")+'</div></div></div>';
         h += '<div class="meta" id="cbMsg" role="status" style="padding:8px 12px">'+esc(ui.msg)+'</div>';
         host.innerHTML = h; bindBackup();
-        var lo0 = el("cbLogout"); if(lo0) lo0.onclick = function(){ signOut().then(function(){ setMsg(""); render(); }); };
+        var lo0 = el("cbLogout"); if(lo0) lo0.onclick = function(){ if(!confirmLogout()) return; signOut({forget:true}).then(function(){ setMsg(""); render(); }); };
         var t0 = el("cbToggle"); if(t0) t0.onclick = function(){ localStorage.removeItem(ENABLED_KEY); signOut(); render(); };
         return;
       }
@@ -550,7 +618,7 @@ function render(){
   }
   h += '<div class="meta" id="cbMsg" role="status" style="padding:8px 12px">'+esc(ui.msg)+'</div>';
   host.innerHTML = h;
-  bindBackup();
+  bindBackup(); bindLegacy();
   var t = el("cbToggle"); if(t) t.onclick = function(){
     if(on){ localStorage.removeItem(ENABLED_KEY); signOut(); }
     else if(confirm(tr(cardTitle()+"을 켤까요? 켜도 자동으로 보내지는 기록은 없어요.","Turn on "+cardTitle()+"? Nothing is sent automatically."))) localStorage.setItem(ENABLED_KEY, "1");
@@ -563,7 +631,7 @@ function render(){
     setMsg(tr("로그인 중…","Signing in…"));
     signIn(em, pw).then(function(){ setMsg(tr("로그인했어요","Signed in")); lastSync = 0; render(); }).catch(function(e){ setMsg(errText(e)); });
   };
-  var lo = el("cbLogout"); if(lo) lo.onclick = function(){ ui.mode = "login"; signOut().then(function(){ setMsg(""); render(); }); };
+  var lo = el("cbLogout"); if(lo) lo.onclick = function(){ if(!confirmLogout()) return; ui.mode = "login"; signOut({forget:true}).then(function(){ setMsg(""); render(); }); };
   function go(m){ return function(){ ui.mode = m; setMsg(""); render(); }; }
   var ts = el("cbToSignup"); if(ts) ts.onclick = go("signup");
   var tr2 = el("cbToRecover"); if(tr2) tr2.onclick = go("recover");
@@ -604,7 +672,7 @@ function render(){
   if(on && s && !s.is_agent) syncAgentRecords(false);
   var ip = el("cbImpPreview"); if(ip) ip.onclick = previewImport;
   var iu = el("cbImpUndo"); if(iu) iu.onclick = function(){
-    if(!confirm(tr("직전 '서버 기록 가져오기' 전 상태로 되돌릴까요? 그 뒤에 새로 적은 기록도 함께 사라집니다.","Restore the state before the last import? Records added after it will also be removed."))) return;
+    if(!confirm(tr("직전 '서버 기록 가져오기' 전 상태로 되돌릴까요? 새로 적은 기록이 있으면 되돌리기를 차단합니다.","Restore the state before the last import? Undo is blocked if newer records exist."))) return;
     undoImport().then(function(r){
       if(r.ok){ setMsg(tr("되돌렸어요. 화면을 새로 고칩니다.","Restored. Reloading.")); setTimeout(function(){ location.reload(); }, 300); }
       else setMsg(tr("되돌리지 못했어요","Could not undo")+" ("+r.reason+")");
@@ -652,10 +720,38 @@ function leaveAccount(){
   signIn(s.email, pw).then(function(){
     return api("POST", "/rpc/delete_my_account", {p_confirm:"탈퇴"});
   }).then(function(r){
+    scope.forgetAccount(); setPending({msg:tr("탈퇴했어요. 이 기기 기록은 지우지 않았어요.","Account deleted. Local records were kept.")});
     setSession(null); localStorage.removeItem(ENABLED_KEY); ui.mode = "login";
     setMsg(tr("탈퇴했어요. 서버에서 지운 기록 ","Done. Deleted ")+((r&&r.events)||0)+tr("건, AI 연결 "," records, ")+((r&&r.ai_links)||0)+tr("개. 이 기기 기록은 그대로예요."," AI links. Local records stay."));
     render();
   }).catch(function(e){ setMsg(errText(e)); });
+}
+
+/* 여러 계정이 쓴 기기라 자동으로 옮기지 않은 업데이트 전 기록(보류)을 사용자가 직접 처리한다. */
+function legacyRowHtml(){
+  var st = scope.legacyState && scope.legacyState();
+  if(!st || st.status!=="held" || st.owner || !scope.uid()) return "";
+  return '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="grow"><div class="name">'+tr("업데이트 전 기록 보류 중","Pre-update records on hold")+'</div><div class="meta">'+
+    tr("이 기기를 여러 계정이 쓴 흔적이 있어 업데이트 전 기록 "+(st.events||0)+"건을 어느 계정에도 자동으로 넣지 않았어요. 내 기록이 맞을 때만 가져오세요. 다른 분 기록이 섞여 있을 수 있어요.",
+      "This device was used by more than one account, so "+(st.events||0)+" pre-update records were not assigned. Import only if they are yours.")+
+    '</div></div><button class="btn ghost" id="cbLegacyExport" style="width:auto">'+tr("파일로 내보내기","Export file")+'</button>'+
+    '<button class="btn ghost" id="cbLegacyAdopt" style="width:auto">'+tr("내 기록으로 가져오기","Import as mine")+'</button></div>';
+}
+function bindLegacy(){
+  var ex = el("cbLegacyExport"); if(ex) ex.onclick = function(){
+    var raw = scope.legacyRaw(); if(raw==null) return;
+    sha256Hex(raw).then(function(h){
+      var data = JSON.stringify({format:"yakhyo-unassigned-legacy", owner:"UNVERIFIED", byte_length:utf8Bytes(raw).length, sha256:h, raw:raw});
+      var name = "약효일지_업데이트전기록_소유자미확인.json";
+      if(typeof saveFileSafely==="function") return saveFileSafely(new Blob([data],{type:"application/json"}), name, {title:name, mimeType:"application/json"});
+    }).catch(function(e){ setMsg(errText(e)); });
+  };
+  var ad = el("cbLegacyAdopt"); if(ad) ad.onclick = function(){
+    if(!confirm(tr("업데이트 전 기록을 지금 계정의 기록으로 가져올까요? 지금 계정 기록은 따로 보관한 뒤 바뀌어요. 다른 분 기록이 섞여 있으면 가져오지 마세요.",
+      "Import the pre-update records into this account? Current records are kept aside first. Don't import if someone else's records are mixed in."))) return;
+    try{ scope.adoptLegacy(); setMsg(tr("가져왔어요. 화면을 새로 고칩니다.","Imported. Reloading.")); setTimeout(function(){ location.reload(); }, 300); }
+    catch(e){ setMsg(tr("가져오지 못했어요","Could not import")+" ("+e.message+")"); }
+  };
 }
 
 function backupRowHtml(){
@@ -681,7 +777,10 @@ function bindBackup(){
       var file = f.files[0]; f.value=""; if(!file) return;
       file.text().then(function(text){ return verifyRawBackup(text).then(function(v){
         if(!v.ok){ setMsg(tr("손상되었거나 올바르지 않은 백업이라 복구하지 않았어요","Backup invalid or corrupted — not restored")+" ("+v.reason+")"); return; }
-        if(!confirm(tr("검증된 백업("+v.eventCount+"건)으로 이 기기의 기록을 덮어쓸까요?","Overwrite local records with verified backup ("+v.eventCount+" events)?"))) return;
+        var q = v.untagged
+          ? tr("이 백업("+v.eventCount+"건)에는 계정 표시가 없어요. 지금 칸의 기록을 이 백업으로 덮어쓸까요?","This backup ("+v.eventCount+" events) has no account tag. Overwrite the current records with it?")
+          : tr("검증된 백업("+v.eventCount+"건)으로 이 기기의 기록을 덮어쓸까요?","Overwrite local records with verified backup ("+v.eventCount+" events)?");
+        if(!confirm(q)) return;
         return restoreRawBackup(text).then(function(r){
           if(r.ok){ setMsg(tr("복구했어요. 화면을 새로 고칩니다.","Restored. Reloading.")); setTimeout(function(){ location.reload(); }, 300); }
           else setMsg(tr("복구 실패","Restore failed")+" ("+r.reason+")");
@@ -856,6 +955,7 @@ function loadLinks(){
 
 /* ---------- ⑥ 바로 기록된 것(24시간 안 취소) ---------- */
 function removeLocalByCloudId(cloudId){
+  if(!scope.valid())return false;
   var appDb = (typeof db!=="undefined") ? db : null; // eslint-disable-line no-undef
   if(!appDb || !Array.isArray(appDb.events) || typeof save!=="function") return false; // eslint-disable-line no-undef
   var before = appDb.events.length;
@@ -889,8 +989,9 @@ function loadAutoEvents(){
 var lastSync = 0, syncing = false;
 var SYNC_MIN_GAP_MS = 5*60*1000;
 function syncAgentRecords(force){
+  if(!scope.valid())return Promise.resolve(null);
   var s = getSession();
-  if(!configured() || !isEnabled() || !s || s.is_agent || syncing) return Promise.resolve(null);
+  if(!configured() || !isEnabled() || !s || scope.scope!=="account:"+s.user_id || s.is_agent || syncing) return Promise.resolve(null);
   if(window.CLOUD_BRIDGE_NO_AUTOSYNC && !force) return Promise.resolve(null); /* 시험 도구 전용 */
   if(!force && Date.now()-lastSync < SYNC_MIN_GAP_MS) return Promise.resolve(null);
   syncing = true; lastSync = Date.now();
@@ -939,6 +1040,7 @@ function previewImport(){
   }).catch(function(e){ setMsg(errText(e)); });
 }
 function runImport(){
+  if(!scope.valid())return;
   var c = ui.importPreview; if(!c) return;
   var evs = Array.prototype.filter.call(document.querySelectorAll(".cbImpPick"), function(b){ return b.checked; })
     .map(function(b){ return (b.dataset.k==="add" ? c.add : c.dupe)[+b.dataset.i].ev; });
@@ -962,12 +1064,17 @@ window.CloudBridge = {
 };
 function boot(){
   try{
+    var pend = takePending();
+    if(pend){ if(pend.mode) ui.mode = pend.mode; if(pend.msg) ui.msg = pend.msg; }
+    var note = scope.takeNotice(); if(note){ ui.msg = note; try{ if(typeof toast==="function") toast(note); }catch(e){} }
     var r = configured() ? consumeAuthRedirect() : null;
     if(r){
       localStorage.setItem(ENABLED_KEY, "1");
       if(r.error) ui.msg = tr("메일 링크를 처리하지 못했어요: ","Could not use the email link: ")+r.error;
       else if(r.type==="recovery"){ ui.mode = "newpw"; ui.msg = tr("새 비밀번호를 정하세요(설정 → 클라우드).","Set a new password (Settings → Cloud)."); }
       else ui.msg = tr("이메일 인증이 끝나 로그인됐어요","Email confirmed and signed in");
+      /* 다른 계정 칸으로 바뀌어 다시 열리면 이 안내를 다음 화면에 넘긴다. */
+      if(!scope.valid()) setPending({mode:ui.mode, msg:ui.msg});
     }
   }catch(e){}
   render();

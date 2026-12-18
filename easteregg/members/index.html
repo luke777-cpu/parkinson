@@ -2,18 +2,7 @@
 <html lang="ko">
 <head>
 <meta name="robots" content="noindex,nofollow">
-<script>
-/* 클라우드 회원판: 같은 주소(luke777-cpu.github.io)의 라이브 약효일지·시험판과 저장 공간을 나누도록
-   이 페이지의 localStorage 키에 접두사를 붙인다. 라이브 기록은 읽지도 쓰지도 않는다. */
-(function(){
-  var P="members:"; var ls; try{ ls=window.localStorage; }catch(e){ return; }
-  var S=Storage.prototype, g=S.getItem, st=S.setItem, r=S.removeItem, k=S.key;
-  S.getItem=function(x){ return this===ls ? g.call(this,P+x) : g.call(this,x); };
-  S.setItem=function(x,v){ return this===ls ? st.call(this,P+x,v) : st.call(this,x,v); };
-  S.removeItem=function(x){ return this===ls ? r.call(this,P+x) : r.call(this,x); };
-  S.clear=(function(c){ return function(){ if(this!==ls) return c.call(this); var a=[]; for(var i=0;i<this.length;i++){ var n=k.call(this,i); if(n&&n.indexOf(P)===0) a.push(n); } a.forEach(function(n){ r.call(ls,n); }); }; })(S.clear);
-})();
-</script>
+<script src="account-scope.js"></script>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=0.5, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
 <meta name="theme-color" content="#1FA971">
@@ -1288,7 +1277,8 @@ function load(){
     return d; } }catch(e){}
   return { events:[], meds:[], questions:defaultQuestions(), settings:{theme:"light",notify:false,lang:detectInitialLang()}, outputChecks:[], dayMemos:{}, phs:{v:(typeof PHS!=="undefined"?PHS.SCHEMA_VERSION:1), profile:null, observations:[], range:null, survey:null}, primarySymptoms:[] };
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(db)); }catch(e){ toast(L("저장 공간이 부족합니다","Storage space is full")); }
+function save(){ if(window.AccountScope && !AccountScope.valid()) return; /* 계정이 바뀌어 다시 여는 중: 낡은 메모리를 저장하지 않는다 */
+  try{ localStorage.setItem(KEY, JSON.stringify(db)); }catch(e){ toast(L("저장 공간이 부족합니다","Storage space is full")); }
   syncSharedProfile(); }
 /* v0.9.21: 본체 → Shared Profile (언어·글씨·주증상·복용약 사본). 본체 DB는 절대 이 경로로 수정되지 않음 */
 function syncSharedProfile(){
@@ -5699,7 +5689,8 @@ async function saveFileSafely(blob, filename, options){
 }
 document.getElementById("exportBtn").onclick=async ()=>{
   const filename=L(`약효일지_백업_${todayKey()}.json`,`medlog_backup_${todayKey()}.json`);
-  const blob=new Blob([JSON.stringify(db,null,2)],{type:"application/json"});
+  const tagged=Object.assign({},db,{__backupAccountScope:(window.AccountScope?AccountScope.scope:null)}); /* 어느 계정 칸의 백업인지 표시(보안 서명 아님) */
+  const blob=new Blob([JSON.stringify(tagged,null,2)],{type:"application/json"});
   const result=await saveFileSafely(blob, filename, {title:filename, mimeType:"application/json"});
   /* v2.16.3: navigator.share() 완료는 파일이 실제로 저장됐음을 보장하지 않으므로
      "공유를 완료했다"는 문구로 구분한다(PR #2 검수 반영). */
@@ -5711,13 +5702,19 @@ document.getElementById("exportBtn").onclick=async ()=>{
 document.getElementById("importBtn").onclick=()=>document.getElementById("importFile").click();
 document.getElementById("importFile").onchange=function(){
   const f=this.files[0]; if(!f) return; const r=new FileReader();
-  r.onload=()=>{ try{ const d=JSON.parse(r.result); if(!d.events) throw 0;
-    if(confirm(L("현재 기록을 불러온 데이터로 덮어쓸까요?","Overwrite current records with the imported data?"))){ db=Object.assign({questions:defaultQuestions(),settings:{theme:db.settings.theme,notify:false},meds:[]},d); db.meds=(db.meds||[]).map(m=>({sched:[],...m})); db.settings=db.settings||{theme:"light"}; save(); applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); renderNotifyToggle(); switchTab("today"); toast(L("불러왔어요","Imported")); } }
+  r.onload=()=>{ try{ const d=JSON.parse(r.result); if(!Array.isArray(d.events)) throw 0;
+    const tag=d.__backupAccountScope, here=window.AccountScope?AccountScope.scope:null; delete d.__backupAccountScope;
+    /* 다른 계정 칸에서 만든 백업은 막는다. 표시가 없는 예전 백업은 사용자가 확인하면 지금 칸으로 불러온다. */
+    if(tag && here && tag!==here){ toast(L("다른 계정에서 만든 백업이라 불러올 수 없어요","This backup belongs to another account")); return; }
+    const ask=(!tag && here && here.indexOf("account:")===0)
+      ? L("이 백업 파일에는 계정 표시가 없어요. 지금 로그인한 계정의 기록으로 덮어쓸까요?","This backup has no account tag. Overwrite this account's records with it?")
+      : L("현재 기록을 불러온 데이터로 덮어쓸까요?","Overwrite current records with the imported data?");
+    if(confirm(ask)){ if(window.AccountScope) AccountScope.preserveCurrent(); db=Object.assign({questions:defaultQuestions(),settings:{theme:db.settings.theme,notify:false},meds:[]},d); db.meds=(db.meds||[]).map(m=>({sched:[],...m})); db.settings=db.settings||{theme:"light"}; save(); applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); renderNotifyToggle(); switchTab("today"); toast(L("불러왔어요","Imported")); } }
     catch(e){ toast(L("올바른 백업 파일이 아니에요","Not a valid backup file")); } };
   r.readAsText(f); this.value="";
 };
 document.getElementById("resetBtn").onclick=()=>{
-  if(confirm(L("모든 기록과 약 목록이 삭제됩니다. 계속할까요?","All records and medications will be deleted. Continue?"))){ localStorage.removeItem(KEY); db=load(); applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); switchTab("today"); toast(L("초기화했어요","Reset complete")); }
+  if(confirm(L("모든 기록과 약 목록이 삭제됩니다. 계속할까요?","All records and medications will be deleted. Continue?"))){ if(window.AccountScope) AccountScope.preserveCurrent(); localStorage.removeItem(KEY); db=load(); applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); switchTab("today"); toast(L("초기화했어요","Reset complete")); }
 };
 
 /* ---------- boot ---------- */
