@@ -93,6 +93,22 @@ describe("동의 화면", () => {
   it("POST는 405", async () => {
     expect((await handle(new Request(O + "/oauth/consent", { method: "POST" }), env)).status).toBe(405);
   });
+  it("앱 정보: 예전(client_id/client_name)과 바뀐(id/name) 이름표를 모두 읽는다", async () => {
+    const html = await (await handle(new Request(O + "/oauth/consent?authorization_id=abc12345"), env)).text();
+    const src = /(const str = [\s\S]*?)\n\s*async function logout/.exec(html)?.[1];
+    expect(src).toBeTruthy();
+    const { clientId, clientName } = new Function(src + "; return { clientId, clientName };")() as {
+      clientId: (x: unknown) => string; clientName: (x: unknown) => string;
+    };
+    expect(clientId({ client: { client_id: "old-id", client_name: "럭키" } })).toBe("old-id");
+    expect(clientName({ client: { client_id: "old-id", client_name: "럭키" } })).toBe("럭키");
+    expect(clientId({ client: { id: "new-id", name: "피클" } })).toBe("new-id");
+    expect(clientName({ client: { id: "new-id", name: "피클" } })).toBe("피클");
+    expect(clientId({ client_id: "top-id", client: {} })).toBe("top-id");
+    expect(clientId({ client: { id: "  " } })).toBe("");
+    expect(clientId(null)).toBe("");
+    expect(clientName({})).toBe("");
+  });
   it("알려진 앱 판정 규칙(표시용)", () => {
     const name = (h: string) => KNOWN_APPS.find(([re]) => re.test(h))?.[1];
     expect(name("chatgpt.com")).toBe("ChatGPT");

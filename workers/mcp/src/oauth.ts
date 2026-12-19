@@ -183,12 +183,16 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
     if (x.protocol !== "https:" && !(x.protocol === "http:" && loop)) return false;
     location.assign(x.href); return true;
   }
+  // Supabase가 앱 정보 이름표를 client_id/client_name에서 id/name으로 바꾼 뒤(2026-12) 승인이 막혔다. 둘 다 읽는다.
+  const str = (v) => (typeof v === "string" && v.trim()) ? v.trim() : "";
+  function clientId(x) { const c = (x && x.client) || {}; return str(c.client_id) || str(c.id) || str(x && x.client_id); }
+  function clientName(x) { const c = (x && x.client) || {}; return str(c.client_name) || str(c.name) || str(x && x.client_name); }
   async function logout() { if (!token) return; try { await api("/auth/v1/logout?scope=local", { method: "POST" }); } catch {} token = null; }
   async function decide(action) {
     err(); for (const b of ["b-approve", "b-deny", "b-deny2"]) $(b).disabled = true;
     try {
       if (action === "approve" && mode === "member") {
-        const cid = detail && detail.client && detail.client.client_id;
+        const cid = clientId(detail);
         if (!cid) throw new Error("앱 정보를 확인하지 못했습니다");
         await api("/rest/v1/rpc/connect_client", { method: "POST", body: { p_client_id: cid, p_label: appLabel } });
       }
@@ -230,8 +234,8 @@ button{font-size:1rem;padding:12px 16px;border-radius:8px;border:0;cursor:pointe
       const hn = host.replace(/:\\d+$/, "");
       const known = KNOWN.find(([re]) => re.test(hn));
       $("c-app").textContent = known ? known[1] : "알 수 없는 앱";
-      appLabel = known ? known[1] : ((d.client && d.client.client_name) || "AI 앱").slice(0, 40);
-      $("c-client").textContent = (d.client && d.client.client_name) || "(이름 없음)";
+      appLabel = known ? known[1] : (clientName(d) || "AI 앱").slice(0, 40);
+      $("c-client").textContent = clientName(d) || "(이름 없음)";
       $("c-host").textContent = host;
       $("c-user").textContent = (d.user && d.user.email) || email;
       $("c-unknown").hidden = !!known;
