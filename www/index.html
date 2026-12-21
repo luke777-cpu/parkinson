@@ -687,6 +687,7 @@ body{font-size:calc(15px*var(--app-font-scale))}
 <div id="phsOverlay"></div>
 <div class="toast" id="toast"></div>
 
+<script src="ios-native.js"></script>
 <script src="shared-profile.js"></script>
 <script src="phs-engine.js"></script>
 <script src="phs-report.js"></script>
@@ -883,6 +884,11 @@ const I18N = {
     medicalDisclaimer:"This app is intended for personal symptom and medication-response tracking. It does not diagnose Parkinson's disease, determine treatment, or recommend medication changes. Always consult a qualified healthcare professional before making changes to your medication or treatment plan.",
   }
 };
+/* iOS 앱은 복용 시각 알림을 미리 예약하므로 앱이 닫혀 있어도 울린다 — 설명 문구만 바꾼다 */
+if(window.YK_IOS && YK_IOS.isIOS){
+  I18N.ko.appNotifyDesc="앱이 닫혀 있어도 예약 시간에 알려줘요";
+  I18N.en.appNotifyDesc="Alerts you at scheduled times, even when the app is closed";
+}
 function currentLang(){ try{ return (db && db.settings && db.settings.lang) || "ko"; }catch(e){ return "ko"; } }
 function tr(key){ const lang=currentLang(); return (I18N[lang]&&I18N[lang][key]!=null)? I18N[lang][key] : (I18N.ko[key]!=null? I18N.ko[key] : key); }
 function L(koText, enText){ return currentLang()==="en" ? enText : koText; }
@@ -1263,15 +1269,26 @@ function detectInitialLang(){
   }catch(e){ return "ko"; }
 }
 let db = load();
-function load(){
-  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d&&d.events){ d.meds=(d.meds||[]).map(m=>({sched:[],...m})); d.settings=d.settings||{theme:"light"}; d.outputChecks=d.outputChecks||[]; d.dayMemos=d.dayMemos||{};
+function load(raw){
+  try{ const d = JSON.parse(raw!=null? raw : localStorage.getItem(KEY)); if(d&&d.events){ d.meds=(d.meds||[]).map(m=>({sched:[],...m})); d.settings=d.settings||{theme:"light"}; d.outputChecks=d.outputChecks||[]; d.dayMemos=d.dayMemos||{};
     if(typeof PHS!=="undefined") PHS.migrate(d); /* v0.9.19: db.phs 네임스페이스 추가 (기존 키 무변경·가역적) */
     d.primarySymptoms = d.primarySymptoms||[]; /* v0.9.20: 주증상 폴더 구조 준비 (기존 키 무변경) */
     return d; } }catch(e){}
   return { events:[], meds:[], questions:defaultQuestions(), settings:{theme:"light",notify:false,lang:detectInitialLang()}, outputChecks:[], dayMemos:{}, phs:{v:(typeof PHS!=="undefined"?PHS.SCHEMA_VERSION:1), profile:null, observations:[], range:null, survey:null}, primarySymptoms:[] };
 }
-function save(){ try{ localStorage.setItem(KEY, JSON.stringify(db)); }catch(e){ toast(L("저장 공간이 부족합니다","Storage space is full")); }
+function save(){ let json=null; try{ json=JSON.stringify(db); localStorage.setItem(KEY, json); }catch(e){ toast(L("저장 공간이 부족합니다","Storage space is full")); }
+  /* iOS: localStorage는 OS가 지울 수 있어 앱 폴더 파일에도 같은 내용을 남긴다(ios-native.js). 안드로이드·웹은 아무 일 없음 */
+  if(json && window.YK_IOS) YK_IOS.mirrorSave(json);
+  iosSyncReminders();
   syncSharedProfile(); syncOutputToWidget(); }
+/* iOS: 앱이 닫혀 있어도 울리도록 복용 시각마다 매일 반복 알림을 미리 예약한다(ios-native.js). */
+function iosSyncReminders(){
+  if(!(window.YK_IOS && YK_IOS.isIOS)) return;
+  try{ YK_IOS.syncReminders(db.meds, !!(db.settings && db.settings.notify), {
+    lang: currentLang(),
+    title: L("💊 약 먹을 시간","💊 Time for medication"),
+    body: (m,t)=>`${m.name}${m.dose?` ${m.dose}mg`:""} · ${t} · ${L("복용하셨습니까?","Have you taken it?")}` }); }catch(e){}
+}
 /* v0.9.21: 본체 → Shared Profile (언어·글씨·주증상·복용약 사본). 본체 DB는 절대 이 경로로 수정되지 않음 */
 function syncSharedProfile(){
   try{ if(typeof SHARED==="undefined") return;
@@ -2197,7 +2214,9 @@ function capNotifId(medId, t){
 function fireAlarm(med,t){
   showAlarmBanner(med,t);
   const LN=capNotif();
-  if(LN){
+  if(LN && window.YK_IOS && YK_IOS.isIOS){
+    /* iOS: 같은 시각 알림이 이미 매일 반복으로 예약돼 있어 여기서 또 보내지 않는다(중복 방지). 화면 배너만 띄움 */
+  } else if(LN){
     ensureCapNotifChannel().then(()=>{
       try{
         LN.schedule({ notifications: [{
@@ -6035,6 +6054,10 @@ function blobToBase64(blob){
 async function saveFileSafely(blob, filename, options){
   options=options||{};
   const mimeType=options.mimeType||blob.type||"application/octet-stream";
+  /* iOS 앱: 다운로드 폴더가 없어 공유 시트로 넘긴다(파일 앱 저장·카톡·메일 등). 못 쓰면 아래 기존 경로 */
+  if(window.YK_IOS && YK_IOS.isIOS){
+    try{ const r=await YK_IOS.shareFile(blob, filename, options.title); if(r) return r; }catch(e){}
+  }
   /* v2.16.4: Android(Capacitor) 네이티브 앱에서는 MediaStore 기반 FileSaver 플러그인으로
      Downloads에 직접 저장하고 실제 성공 여부(바이트 수 검증)까지 확인한다 — 예전 TWA 시절
      Web Share/<a download> 우회는 저장 성공을 코드가 검증할 방법이 없어 "요청했다"고만
@@ -6105,7 +6128,7 @@ document.getElementById("importFile").onchange=function(){
   r.readAsText(f); this.value="";
 };
 document.getElementById("resetBtn").onclick=()=>{
-  if(confirm(L("모든 기록과 약 목록이 삭제됩니다. 계속할까요?","All records and medications will be deleted. Continue?"))){ localStorage.removeItem(KEY); db=load(); applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); switchTab("today"); toast(L("초기화했어요","Reset complete")); }
+  if(confirm(L("모든 기록과 약 목록이 삭제됩니다. 계속할까요?","All records and medications will be deleted. Continue?"))){ if(window.YK_IOS) YK_IOS.clearMirror(); localStorage.removeItem(KEY); db=load(); applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); switchTab("today"); toast(L("초기화했어요","Reset complete")); }
 };
 
 /* ---------- boot ---------- */
@@ -6123,6 +6146,20 @@ function setHeadDate(){ const d=new Date();
   document.getElementById("headDate").textContent=`${d.getMonth()+1}.${d.getDate()} (${wd})`; }
 
 applyTheme(); applyI18nStatic(); renderLangToggle(); setHeadDate(); renderAll(); renderNotifyToggle(); setupVoice();
+/* iOS: localStorage가 비었는데 앱 폴더 파일에 기록이 남아 있으면 되살린다(ios-native.js) */
+if(window.YK_IOS && YK_IOS.isIOS){
+  YK_IOS.checkRestore(localStorage.getItem(KEY)).then(saved=>{
+    if(saved){
+      const d=load(saved);
+      if(d && d.events && d.events.length){
+        db=d; try{ localStorage.setItem(KEY, saved); }catch(e){}
+        applyTheme(); applyI18nStatic(); renderLangToggle(); renderAll(); renderNotifyToggle();
+        toast(L("저장해 둔 기록을 되살렸어요","Restored your saved records"));
+      }
+    }
+    iosSyncReminders();
+  }).catch(()=>{});
+}
 /* 2026-08-15: 네이티브 알림을 탭했을 때 해당 약의 복용확인 화면을 열기 위한 리스너.
    capNotif()가 null이면(브라우저 접속) 아무 것도 안 함 — Notification.onclick 쪽에서 이미 처리됨. */
 if(capNotif()){
@@ -6466,7 +6503,7 @@ function phsGenerate(){
   const confidence=PHS.assessConfidence(analysis, obs.startSurvey);
   const challengeData=(typeof SHARED!=="undefined")? (SHARED.read().challengeSummaries||[]) : [];
   const therapeuticWindow=phsGatherTherapeuticWindow(obs);
-  const validation=(typeof SIMVAL!=="undefined")? anGatherValidationResults() : null;
+  const validation=(typeof SIMVAL!=="undefined" && !(window.YK_IOS && YK_IOS.hideDoseTools))? anGatherValidationResults() : null;
   const report=PHS.buildReport({profile:db.phs.profile, startSurvey:obs.startSurvey, endSurvey:obs.endSurvey, analysis, confidence, medsList:db.meds, lang:currentLang(), challengeTests:challengeData, therapeuticWindow, validation});
   const safety=PHS.checkReportSafety(report);
   if(safety.length){ console.warn("PHS safety check", safety); toast(L("보고서 안전 검사에서 문구를 보정했어요","Report safety check adjusted some wording")); }
@@ -6476,6 +6513,7 @@ function phsGenerate(){
    조용히 null을 반환한다 — buildReport가 그 경우를 "계산되지 않음"으로 안전하게 처리한다.
    환자 화면(오늘·분석 탭)에는 이 결과를 절대 노출하지 않는다 — PHS 보고서 전용. */
 function phsGatherTherapeuticWindow(obs){
+  if(window.YK_IOS && YK_IOS.hideDoseTools) return null; /* 아이폰 앱스토어판: 용량 후보안 비교 숨김(가이드라인 1.4.2) */
   try{
     if(typeof SIMTHR==="undefined" || typeof SIMCOV==="undefined" || typeof SIMCAND==="undefined") return null;
     const keys=[]; const d=new Date(obs.startDate+"T00:00:00"); const end=new Date(obs.endDate+"T00:00:00");
