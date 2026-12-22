@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ko</string>
+	<key>CFBundleDisplayName</key>
+	<string>약효일지</string>
+	<key>WKApplication</key>
+	<true/>
+	<key>WKCompanionAppBundleIdentifier</key>
+	<string>kr.parkinson.medicationdiary</string>
+	<key>NSMotionUsageDescription</key>
+	<string>손목 움직임을 기록해 떨림과 움직임을 약효일지 출력 곡선과 같은 시간축에 보여 줍니다. 기록은 시계와 아이폰 안에만 저장됩니다. In addition, this app would like to access your tremor and dyskinetic symptom data. This is only intended for use in those already diagnosed with Parkinson’s disease.</string>
+</dict>
+</plist>

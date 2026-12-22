@@ -67,7 +67,6 @@ main(웹)과 android-app 브랜치는 건드리지 않았습니다.
 2. Product → Archive → Distribute App → App Store Connect
 3. App Store Connect에서 앱 정보·개인정보 라벨·스크린샷·심사자 노트 입력 후 TestFlight → 심사 제출
 
-## 다음 버전: 애플워치
+## 애플워치
 
-같은 Xcode 프로젝트에 File → New → Target → watchOS → App → "Watch App for Existing iOS App"을 더해
-같은 앱의 업데이트로 냅니다. 워치 화면은 SwiftUI, 떨림·이상운동증은 CMMovementDisorderManager.
+시계 앱은 `claude/project-thread-zdb3sa` 브랜치에 들어 있습니다(개인용 시험판). 빌드·설치 순서는 `ios/README-watch.md`.

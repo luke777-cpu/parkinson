@@ -688,6 +688,7 @@ body{font-size:calc(15px*var(--app-font-scale))}
 <div class="toast" id="toast"></div>
 
 <script src="ios-native.js"></script>
+<script src="watch-bridge.js"></script>
 <script src="shared-profile.js"></script>
 <script src="phs-engine.js"></script>
 <script src="phs-report.js"></script>
@@ -3426,7 +3427,9 @@ function renderOutputOverlay(dayKey){
   const dayEnd=new Date(Y,Mo-1,Da,23,59,0).getTime();
   const span=dayEnd-dayStart;
   const W=340, pad=10;
-  const outTop=8, outH=80, medY=outTop+outH+14, lifeY=medY+16, symY=lifeY+16, axisY=symY+16, H=axisY+14;
+  /* iOS 애플워치 자료가 있는 날만 떨림(·이상운동증) 줄을 더한다(watch-bridge.js). 없으면 예전과 같은 크기. */
+  const watchRows = (window.YK_WATCH && YK_WATCH.rowsFor) ? YK_WATCH.rowsFor(dayStart, dayEnd) : 0;
+  const outTop=8, outH=80, medY=outTop+outH+14, lifeY=medY+16, symY=lifeY+16, watchY=symY+16, axisY=symY+16+watchRows*12, H=axisY+14;
   const xOf = ts => pad + (Math.max(dayStart,Math.min(dayEnd,ts))-dayStart)/span*(W-2*pad);
   const yOf = v => outTop + (100-v)/100*outH;
   const outEvents = dayEvents.filter(e=>e.type==="state"&&e.output!=null);
@@ -3478,6 +3481,7 @@ function renderOutputOverlay(dayKey){
       svg += `<line x1="${xOf(openTs).toFixed(1)}" y1="${symY}" x2="${endX.toFixed(1)}" y2="${symY}" stroke="${SYMPTOM_COLOR[sq.key]}" stroke-width="5" stroke-linecap="round" opacity="0.6"/>`;
     }
   });
+  if(watchRows) svg += YK_WATCH.svg({start:dayStart, end:dayEnd, xOf, y:watchY});
   /* v0.9.18: 시간축을 3시간 간격으로 명확히 표시 (이벤트·출력 발생 시각을 직관적으로 확인) */
   for(let h=6; h<=24; h+=3){
     const t=new Date(Y,Mo-1,Da,h,0,0).getTime();
@@ -3503,6 +3507,7 @@ function renderOutputOverlay(dayKey){
     <span><i style="background:var(--ink-2)"></i>${L("복약","Medication")}</span>
     ${Object.entries(LIFE).map(([k,lf])=>`<span><i style="background:${lf.color}"></i>${L(lf.ko,lf.en)}</span>`).join("")}
     ${SYMPTOM_QUICK.map(sq=>`<span><i style="background:${SYMPTOM_COLOR[sq.key]}"></i>${L(sq.ko,sq.en)}</span>`).join("")}
+    ${watchRows? YK_WATCH.legend(dayStart, dayEnd, L) : ""}
   `;
   const detailEl=document.getElementById("trendOverlayDetail");
   if(detailEl) detailEl.style.display="none";
@@ -3532,7 +3537,10 @@ window.showOverlayDetail=(dayKey, ts)=>{
   }).join(", ") : L("근처 이벤트 없음","No nearby events");
   el.style.display="block";
   const outTxt = info.output!=null ? `${info.output}${trendSymbol(info.trend)}${info.trend?` (${trendLabel(info.trend)})`:""}` : "–";
-  el.innerHTML = `<b>${hm(ts)}</b> · ${L("출력","Output")} ${outTxt}${info.drugVal!=null?` · ${L("약효 추정","Est. drug level")} ${info.drugVal}`:""}<br><span style="color:var(--ink-2)">${evTxt}</span>`;
+  /* iOS 애플워치: 이 30분 칸의 떨림·이상운동증 평균(자료가 있을 때만) */
+  const ws = (window.YK_WATCH && YK_WATCH.slotAt) ? YK_WATCH.slotAt(ts) : null;
+  const wTxt = ws ? `<br><span style="color:var(--ink-2)">⌚ ${L("떨림","Tremor")} ${ws.trem!=null?Math.round(ws.trem)+"%":"–"}${ws.dysk!=null?` · ${L("이상운동증","Dyskinesia")} ${Math.round(ws.dysk)}%`:""}${ws.src==="acc"?` (${L("추정","est.")})`:""}</span>` : "";
+  el.innerHTML = `<b>${hm(ts)}</b> · ${L("출력","Output")} ${outTxt}${info.drugVal!=null?` · ${L("약효 추정","Est. drug level")} ${info.drugVal}`:""}<br><span style="color:var(--ink-2)">${evTxt}</span>${wTxt}`;
 };
 function fmtShort(m){ const h=Math.floor(m/60),mm=Math.round(m%60); return h?`${h}<small>${L("시간","h")}</small>${mm?` ${mm}<small>${L("분","m")}</small>`:""}`:`${mm}<small>${L("분","m")}</small>`; }
 function buildChart(recent){

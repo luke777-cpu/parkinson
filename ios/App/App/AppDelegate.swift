@@ -7,7 +7,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        // 시계(약효일지 워치 앱)가 보내는 분 요약을 받을 준비. 시계가 없으면 아무 일도 안 한다.
+        WatchReceiver.shared.activate()
         return true
     }
 

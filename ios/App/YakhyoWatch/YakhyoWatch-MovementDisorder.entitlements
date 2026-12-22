@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- 애플이 Movement Disorder API를 허가한 뒤에만 쓴다(README-watch.md "떨림 API 켜기").
+	     허가 전 계정으로 이 파일을 연결하면 서명이 실패한다. -->
+	<key>com.apple.developer.health-movement-disorder</key>
+	<true/>
+</dict>
+</plist>
