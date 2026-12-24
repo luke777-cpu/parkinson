@@ -1,5 +1,7 @@
 # 약효일지 애플워치 앱(개인용) — 만들고 시계에 까는 순서
 
+> 2026-12-24: 맥 없이 깃허브 빌드 → 테스트플라이트로 까는 길은 `ios/README-testflight.md`.
+
 2026-12-22. 형 혼자 쓰는 시험판입니다. 앱스토어 제출, 개발자 등록, 애플 API 허가 신청은 하지 않았습니다.
 `claude/ios-app` 브랜치에서 갈라 시계 앱을 더한 브랜치: `claude/project-thread-zdb3sa`
 
@@ -62,9 +64,8 @@
    ```
 3. Xcode 왼쪽 맨 위 **App** 프로젝트를 누르고, TARGETS 목록에서 **App**과 **YakhyoWatch** 각각
    **Signing & Capabilities → Team**을 형 애플 계정(무료면 "Personal Team")으로 고릅니다.
-   - "Bundle identifier ... is not available" 이 뜨면: 두 타깃의 Bundle Identifier 끝에 같은 말을 붙입니다
-     (예: `kr.parkinson.medicationdiary.yr`, `kr.parkinson.medicationdiary.yr.watchkitapp`).
-     그리고 `YakhyoWatch/Info.plist`의 `WKCompanionAppBundleIdentifier` 값을 아이폰 쪽 새 이름으로 바꿉니다.
+   - "Bundle identifier ... is not available" 이 뜨면: 프로젝트(App) Build Settings의 `YK_BUNDLE_BASE` 하나만
+     `kr.parkinson.medicationdiary.yr` 처럼 바꿉니다. 시계 번들 ID와 `WKCompanionAppBundleIdentifier`는 따라 바뀝니다.
 4. 아이폰 11을 케이블로 연결. 시계는 아이폰 옆에 두고 잠금 해제.
    - 아이폰: 설정 → 개인정보 보호 및 보안 → 개발자 모드 켜기(이미 했으면 넘어감)
    - 시계: Xcode가 시계를 처음 알아보면 시계 **설정 → 개인정보 보호 및 보안 → 개발자 모드**가 생깁니다. 켜고 재시동.

@@ -1,0 +1,157 @@
+# 약효일지 아이폰 앱 + 애플워치 앱을 맥 없이 빌드해서 테스트플라이트(내부 테스트 전용)에 올린다.
+# 필요한 GitHub Secrets (값은 형이 저장소 Settings → Secrets and variables → Actions 에 직접 넣음):
+#   ASC_KEY_ID      App Store Connect API 키 ID (10자리)
+#   ASC_ISSUER_ID   발급자(Issuer) ID (UUID 모양)
+#   ASC_KEY_P8      내려받은 AuthKey_XXXX.p8 파일 내용 전체
+# 선택 Variables (없으면 기본값):
+#   IOS_BUNDLE_ID   기본 kr.parkinson.medicationdiary (시계 앱은 뒤에 .watchkitapp)
+#   APPLE_TEAM_ID   없으면 번들 ID 정보에서 알아냄
+# 서명: 인증서·프로파일 파일 없이, Xcode 자동 서명 + API 키(클라우드 관리 인증서)로 내보낼 때 서명한다.
+name: iOS TestFlight
+
+on:
+  push:
+    branches:
+      - claude/project-thread-82lx2w
+    paths:
+      - "ios/**"
+      - "www/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/ios-testflight.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-testflight-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      BUNDLE_BASE: ${{ vars.IOS_BUNDLE_ID || 'kr.parkinson.medicationdiary' }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - name: 비밀값 확인
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          missing=""
+          [ -n "$ASC_KEY_ID" ] || missing="$missing ASC_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "$ASC_KEY_P8" ] || missing="$missing ASC_KEY_P8"
+          if [ -n "$missing" ]; then
+            echo "::error::깃허브 Secrets가 아직 없어요:$missing  (ios/README-testflight.md 순서대로 넣은 뒤 Re-run failed jobs)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: API 키 파일 만들기
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
+          chmod 600 "$RUNNER_TEMP/AuthKey.p8"
+
+      - name: App Store Connect 준비 확인 (번들 ID·앱)
+        id: asc
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
+        run: python3 -I ios/ci/asc_prepare.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 웹 화면을 iOS 프로젝트에 복사 (npm ci + cap sync)
+        run: |
+          npm ci
+          npx cap sync ios
+
+      - name: 최신 Xcode 고르기
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -viE "beta|release_candidate|_rc" | sort -V | tail -1)
+          echo "사용할 Xcode: $XC"
+          sudo xcode-select -s "$XC/Contents/Developer"
+          xcodebuild -version
+          if ! xcodebuild -showsdks | grep -q watchos; then
+            echo "watchOS 플랫폼 내려받기"
+            xcodebuild -downloadPlatform watchOS
+          fi
+
+      - name: 아카이브 (서명 없이 빌드)
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            YK_BUNDLE_BASE="$BUNDLE_BASE" \
+            DEVELOPMENT_TEAM="${{ steps.asc.outputs.team_id }}" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|warning: .*(sign|bundle)|\*\* ARCHIVE" || true
+          test -d "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app" || { tail -60 "$RUNNER_TEMP/archive.log"; echo "::error::아카이브 실패. 위 로그나 xcode-logs 첨부 파일을 보세요."; exit 1; }
+          echo "시계 앱 포함 확인:"
+          ls "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app/Watch/"
+
+      - name: 서명해서 테스트플라이트에 올리기
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -o pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${{ steps.asc.outputs.team_id }}</string>
+            <key>testFlightInternalTestingOnly</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/AuthKey.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            2>&1 | tee "$RUNNER_TEMP/export.log"
+          echo "올리기 끝. 빌드 번호 $BUILD_NUMBER — 애플 처리(보통 10~30분) 뒤 테스트플라이트 앱에 보입니다." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 실패하면 로그 남기기
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode-logs
+          path: |
+            ${{ runner.temp }}/archive.log
+            ${{ runner.temp }}/export.log
+          if-no-files-found: ignore
+
+      - name: 키 파일 지우기
+        if: always()
+        run: rm -f "$RUNNER_TEMP/AuthKey.p8"
