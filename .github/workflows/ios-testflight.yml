@@ -30,7 +30,8 @@ permissions:
 
 jobs:
   testflight:
-    runs-on: macos-26
+    # arm64(macos-26)는 12-24 자리 부족으로 15분 대기 뒤 취소됨 → 인텔 맥
+    runs-on: macos-26-intel
     timeout-minutes: 75
     env:
       BUNDLE_BASE: ${{ vars.IOS_BUNDLE_ID || 'kr.parkinson.medicationdiary' }}
