@@ -166,9 +166,10 @@
   function render(){
     var h = host(); if(!h) return;
     var lbl = document.getElementById("watchCloudLabel");
-    if(lbl) lbl.style.display = ""; h.style.display = "";
+    if(lbl){ lbl.style.display = ""; lbl.textContent = tr("회원판 · 시계 자료", "Members · Watch data"); }
+    h.style.display = "";
     var s = getSession(), on = isOn(), last = readJson(LAST_KEY) || {};
-    var html = '<div class="li"><div class="grow"><div class="name">' + tr("애플워치 요약 서버에 올리기", "Upload Apple Watch summary") + '</div><div class="meta">' +
+    var html = '<div class="li"><div class="grow"><div class="name">' + tr("회원판에 시계 자료 올리기", "Upload watch data to the members server") + '</div><div class="meta">' +
       tr("켜면 시계가 만든 1분 요약(움직임·떨림 추정치)만 회원판 서버에 올라가, 복약·상태 기록과 함께 볼 수 있어요. 원자료·약효일지 기록·메모는 보내지 않아요. 기본은 꺼짐이에요.",
          "When on, only the watch's 1-minute summary (movement/tremor estimates) is uploaded to the members server. Raw data, diary records and notes are never sent. Off by default.") +
       ' <a href="privacy.html" target="_blank" rel="noopener">' + tr("개인정보 처리방침", "Privacy policy") + '</a></div></div>' +
@@ -183,7 +184,7 @@
       html += '<div class="li"><div class="grow"><div class="meta">' + tr("로그인됨", "Signed in") + ': ' + esc(s.email || "") + '</div></div>' +
         '<button class="btn ghost" id="wcLogout" style="width:auto">' + tr("로그아웃", "Sign out") + '</button></div>';
       if(!on){
-        html += '<div class="li" style="flex-wrap:wrap; gap:6px"><label style="display:flex; gap:8px; align-items:flex-start"><input id="wcConsent" type="checkbox" style="width:auto; margin-top:3px"' + (ui.consent ? " checked" : "") + '><span class="meta">' +
+        html += '<div class="li" id="wcConsentRow" style="flex-wrap:wrap; gap:6px"><label for="wcConsent" style="display:flex; gap:12px; align-items:flex-start; width:100%; cursor:pointer"><input id="wcConsent" type="checkbox" style="flex:0 0 28px; width:28px; height:28px; min-width:28px; margin:2px 0 0; accent-color:var(--accent)"' + (ui.consent ? " checked" : "") + '><span class="meta" style="flex:1; min-width:0">' +
           tr("[선택] 애플워치 요약 서버 저장 동의 — 항목: 1분마다의 움직임 양·떨림 비율과 세기 추정치(애플 떨림 API 허가 뒤에는 이상운동증 비율도), 시각. " +
              "목적: 내 복약·상태 기록과 겹쳐 보기, 내가 연결한 AI의 조회. 보관: '끄고 서버 자료 지우기'를 누르거나 탈퇴하면 삭제. 동의하지 않아도 앱과 시계는 그대로 쓸 수 있어요.",
              "[Optional] Consent to store watch summaries — per-minute movement and tremor estimates (and dyskinesia ratio once Apple's API is approved) with times; " +
@@ -216,20 +217,34 @@
     click("wcLogout", function(){ ui.server = null; ui.msg = ""; busy(signOut()); });
     var c = document.getElementById("wcConsent"); if(c) c.onchange = function(){ ui.consent = c.checked; };
     click("wcOn", function(){
-      if(!ui.consent){ ui.msg = tr("동의에 체크해야 켤 수 있어요", "Check the consent box to turn on"); render(); return; }
+      if(!ui.consent){ pointAtConsent(); return; }
       busy(rpc("watch_upload_enable", { p_consent_version: CONSENT_VERSION }).then(function(){
         setOn(true); ui.msg = tr("켰어요. 지금 올리는 중이에요.", "On. Uploading now.");
         return upload(true).then(refreshServerStatus);
       }, function(e){ ui.msg = errText(e); }));
     });
     click("wcNow", function(){ ui.msg = tr("올리는 중…", "Uploading…"); render(); upload(true).then(refreshServerStatus); });
-    click("wcToggle", function(){ var b = document.getElementById(isOn() ? "wcOff" : "wcOn"); if(b) b.click(); });
+    click("wcToggle", function(){
+      if(!isOn() && !ui.consent){ pointAtConsent(); return; }
+      var b = document.getElementById(isOn() ? "wcOff" : "wcOn"); if(b) b.click();
+    });
     click("wcOff", function(){ turnOff(false); });
     click("wcOffDelete", function(){
       if(!window.confirm(tr("서버에 올라간 시계 요약을 모두 지울까요? 아이폰 안의 자료는 그대로예요. 되돌릴 수 없어요.",
                              "Delete all uploaded watch summaries from the server? Data on this phone stays. This can't be undone."))) return;
       turnOff(true);
     });
+  }
+  /* 동의 안 하고 켜기·스위치를 누르면: 안내 문구 + 동의 칸으로 스크롤 + 잠깐 강조 */
+  function pointAtConsent(){
+    ui.msg = tr("아래 동의 칸에 체크한 뒤 켜기를 눌러 주세요", "Tick the consent box below, then press Turn on");
+    render();
+    var row = document.getElementById("wcConsentRow");
+    if(row){
+      try{ row.scrollIntoView({ behavior: "smooth", block: "center" }); }catch(e){}
+      row.style.outline = "2px solid var(--accent)"; row.style.borderRadius = "10px";
+      setTimeout(function(){ var r = document.getElementById("wcConsentRow"); if(r) r.style.outline = ""; }, 2500);
+    }
   }
   function turnOff(del){
     busy(rpc("watch_upload_disable", { p_delete_data: !!del }).then(function(r){

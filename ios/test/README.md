@@ -15,4 +15,4 @@ iOS 보조 모듈(www/ios-native.js) 동작 시험 — jsdom으로 Capacitor 플
 
     cd ios/test && node watch-cloud-run.js ../../www
 
-2026-12-25 결과: 25개 전부 통과. 기존 run.js 28개, watch-run.js 35개도 그대로 통과.
+2026-12-25 결과: 28개 전부 통과(빌드 4: 동의 체크박스 크기·스위치 안내·칸 제목 고침). 기존 run.js 28개, watch-run.js 35개도 그대로 통과.

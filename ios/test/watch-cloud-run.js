@@ -103,7 +103,13 @@ function minutes(n, startAgoMin){
     ok("C2 no upload after login alone", !fake.calls.some(c => c.path.includes("upload_watch_minutes")));
     // 동의 없이 켜기 → 막힘
     $(w, "wcOn").click(); await sleep(50);
-    ok("C2 turn on without consent blocked", /동의에 체크|Check the consent box/.test(($(w, "wcMsg")||{}).textContent) && !fake.server.enabled, $(w, "watchCloudCard").textContent.slice(-80));
+    ok("C2 turn on without consent blocked", /동의 칸에 체크|Tick the consent box/.test(($(w, "wcMsg")||{}).textContent) && !fake.server.enabled, $(w, "watchCloudCard").textContent.slice(-80));
+    // 스위치를 눌러도(동의 전) 동의 칸을 가리킴, 켜지지 않음
+    $(w, "wcToggle").click(); await sleep(50);
+    ok("C2 toggle without consent points at consent", /동의 칸에 체크|Tick the consent box/.test(($(w, "wcMsg")||{}).textContent) && !fake.server.enabled && !!$(w, "wcConsentRow"));
+    const cb = $(w, "wcConsent");
+    ok("C2 consent checkbox has fixed size (not shrinkable)", /flex:\s*0 0 28px/.test(cb.getAttribute("style")) && /width:\s*28px/.test(cb.getAttribute("style")));
+    ok("C2 title says members server", /회원판에 시계 자료 올리기|members server/.test($(w, "watchCloudCard").textContent));
     // 동의하고 켜기 → 바로 올림
     $(w, "wcConsent").checked = true; $(w, "wcConsent").onchange(); $(w, "wcOn").click();
     await waitFor(() => fake.server.rows.size === 30);
