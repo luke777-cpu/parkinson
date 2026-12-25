@@ -24,6 +24,8 @@ const occurredAt = z.string()
   .describe("사용자가 명시한 발생 시각. 오프셋 포함 RFC 3339. 시각을 모르면 사용자에게 묻고 추정하지 마세요");
 const sourceTz = z.string().regex(/^[A-Za-z0-9_+/-]{1,64}$/).optional().describe(`기록 시간대(IANA). 기본 ${TIMEZONE}`);
 const CHECKIN_ROW_LIMIT = 400;
+const WATCH_BUCKET_LIMIT = 1500;
+interface WatchBucketRow { bucket_at: string; src: string; minutes: number; act: number | null; trem: number | null; trem_max: number | null; trem_amp: number | null; dysk: number | null; unk: number | null }
 const dateStr = z.string().refine((s) => seoulDayStart(s) !== null, "YYYY-MM-DD 형식의 실제 날짜여야 합니다");
 
 const ok = (data: unknown): CallToolResult => ({
@@ -288,6 +290,59 @@ export function buildServer(ctx: ToolContext): McpServer {
         unrecognized_drugs: plan.unrecognized,
         skipped: plan.skipped,
         notes,
+      });
+    });
+  });
+
+  server.registerTool("get_watch_summary", {
+    title: "애플워치 떨림·움직임 요약 조회",
+    description: "사용자가 아이폰 약효일지 앱에서 켜서 올린 애플워치 1분 요약을 서울 기준 날짜 범위로 묶어 돌려줍니다(읽기 전용). " +
+      "칸마다 착용 분 수(min), 움직임 양 act(g, 1분 RMS 평균), 떨림 비율 trem(0~100%, 평균)·trem_max(최대), 떨림 세기 trem_amp(g), " +
+      "애플 API 자료면 이상운동증 비율 dysk·판단 불가 unk(%)가 있습니다. src=acc는 시계 가속도로 앱이 계산한 추정치(검증 안 됨), " +
+      "src=mda는 애플 떨림·이상운동증 알고리즘 결과입니다. 복약·상태 기록(get_daily_log)과 시각을 겹쳐 볼 때 쓰세요. " +
+      "관측값일 뿐 약효·용량을 판단하지 않습니다. 약·용량 변경을 권하지 마세요. 자료가 없으면 사용자가 올리기를 켜지 않았거나 앱을 아직 열지 않은 것입니다.",
+    inputSchema: z.strictObject({
+      date: dateStr.describe("시작 날짜 YYYY-MM-DD (Asia/Seoul)"),
+      days: z.number().int().min(1).max(7).optional().describe("며칠치(기본 1, 최대 7)"),
+      bucket_min: z.union([z.literal(1), z.literal(5), z.literal(10), z.literal(15), z.literal(30), z.literal(60)]).optional()
+        .describe("묶음 칸(분). 기본: 하루면 5, 여러 날이면 30. 1분 칸은 하루만"),
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async (a) => {
+    const need = needScope(ctx, "read"); if (need) return need;
+    const days = a.days ?? 1;
+    const bucket = a.bucket_min ?? (days === 1 ? 5 : 30);
+    if (bucket === 1 && days > 1) return fail("INVALID_INPUT", "1분 칸은 하루만 볼 수 있습니다");
+    if ((days * 1440) / bucket > WATCH_BUCKET_LIMIT) return fail("INVALID_INPUT", `칸이 너무 많습니다(최대 ${WATCH_BUCKET_LIMIT}). bucket_min을 키우거나 days를 줄이세요`);
+    const start = seoulDayStart(a.date)!;
+    const end = start + days * DAY_MS;
+    return guard(async () => {
+      const rows = await dataApi(ctx.env, ctx.token, "POST", "/rpc/get_watch_buckets",
+        { p_from: new Date(start).toISOString(), p_to: new Date(end).toISOString(), p_bucket_min: bucket },
+        { fetchImpl: ctx.fetchImpl }) as WatchBucketRow[];
+      const perDay = new Map<string, { worn_min: number; tremSum: number; tremMin: number; srcs: Set<string> }>();
+      const buckets = rows.map((r) => {
+        const t = Date.parse(r.bucket_at);
+        const day = new Date(t + 9 * 3600_000).toISOString().slice(0, 10);
+        const d = perDay.get(day) ?? { worn_min: 0, tremSum: 0, tremMin: 0, srcs: new Set<string>() };
+        d.worn_min += r.minutes; d.srcs.add(r.src);
+        if (r.trem != null) { d.tremSum += r.trem * r.minutes; d.tremMin += r.minutes; }
+        perDay.set(day, d);
+        return compact({ at: toSeoulIso(t), src: r.src, min: r.minutes, act: r.act ?? undefined, trem: r.trem ?? undefined,
+          trem_max: r.trem_max ?? undefined, trem_amp: r.trem_amp ?? undefined, dysk: r.dysk ?? undefined, unk: r.unk ?? undefined });
+      });
+      const daily = [...perDay.entries()].sort(([x], [y]) => (x < y ? -1 : 1)).map(([date, d]) => ({
+        date, worn_min: d.worn_min, sources: [...d.srcs].sort(),
+        trem_mean: d.tremMin ? Math.round((d.tremSum / d.tremMin) * 10) / 10 : null,
+      }));
+      const notes = [
+        "src=acc 값은 시계 가속도로 앱이 계산한 추정치이며 검증되지 않았습니다. 같은 칸에 mda가 있으면 mda를 우선하세요.",
+        "min은 그 칸에서 시계 자료가 있는 분 수입니다(착용·기록된 시간). 자료가 없는 칸은 빠집니다 — 빈칸을 떨림 없음으로 읽지 마세요.",
+      ];
+      if (!rows.length) notes.push("이 기간에 올라온 시계 요약이 없습니다. 사용자가 아이폰 앱 설정에서 올리기를 켜지 않았거나 앱을 아직 열지 않았을 수 있습니다.");
+      return ok({
+        from: toSeoulIso(start), to: toSeoulIso(end), timezone: TIMEZONE, bucket_min: bucket,
+        count: buckets.length, daily, buckets, notes,
       });
     });
   });

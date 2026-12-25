@@ -27,7 +27,7 @@ async function token(o: { sub?: string; iss?: string; aud?: string; role?: strin
 }
 
 interface Call { path: string; body: unknown }
-function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean } = {}) {
+function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean; watch?: unknown[] } = {}) {
   const calls: Call[] = [];
   let left429 = opts.status429 ?? 0;
   const pending = new Map<string, { id: string; hash: string }>();
@@ -56,6 +56,7 @@ function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict
       return Response.json([{ pending_id: pending.get(key)!.id, status: auto ? "approved" : "pending", expires_at: "2026-11-25T00:00:00Z", created: !prev,
         ...(isAgentFn ? { event_id: auto ? "11111111-1111-4111-8111-111111111111" : null, auto, auto_reason: auto ? null : (typeof opts.auto === "string" ? opts.auto : "AUTO_OFF") } : {}) }]);
     }
+    if (u.pathname.endsWith("/rpc/get_watch_buckets")) return Response.json(opts.watch ?? []);
     if (u.pathname.endsWith("/diary_events")) return Response.json((opts.events ?? []).map((e) => ({ ...(e as object), state: (e as { payload?: { state?: string } }).payload?.state ?? null })));
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
@@ -126,10 +127,10 @@ describe("MCP 프로토콜", () => {
     expect(json.result.capabilities.tools).toBeDefined();
     expect(res.headers.get("mcp-session-id")).toBeNull();
   });
-  it("tools/list → 6개 도구, 수정·삭제 도구 없음", async () => {
+  it("tools/list → 7개 도구, 수정·삭제 도구 없음", async () => {
     const { json } = await post(rpc("tools/list"));
     const names = json.result.tools.map((t: { name: string }) => t.name).sort();
-    expect(names).toEqual(["add_life_event", "add_medication", "add_state", "get_checkin_schedule", "get_daily_log", "get_weekly_summary"]);
+    expect(names).toEqual(["add_life_event", "add_medication", "add_state", "get_checkin_schedule", "get_daily_log", "get_watch_summary", "get_weekly_summary"]);
     const plan = json.result.tools.find((t: { name: string }) => t.name === "get_checkin_schedule");
     expect(plan.annotations.readOnlyHint).toBe(true);
     const med = json.result.tools.find((t: { name: string }) => t.name === "add_medication");
@@ -321,5 +322,36 @@ describe("질문 일정 도구", () => {
     expect(r.data.checkins).toEqual([]);
     expect(r.data.next).toBeNull();
     expect(r.data.notes.join(" ")).toMatch(/만들지 못했습니다/);
+  });
+});
+
+describe("시계 요약 도구", () => {
+  it("get_watch_summary: 서울 하루 범위로 RPC 호출, 칸·날짜별 요약", async () => {
+    const watch = [
+      { bucket_at: "2026-12-24T22:00:00+00:00", src: "acc", minutes: 5, act: 0.05, trem: 10, trem_max: 20, trem_amp: 0.01, dysk: null, unk: null },
+      { bucket_at: "2026-12-24T22:05:00+00:00", src: "acc", minutes: 3, act: 0.02, trem: 50, trem_max: 80, trem_amp: 0.03, dysk: null, unk: null },
+    ];
+    const { json, fake } = await post(toolCall("get_watch_summary", { date: "2026-12-25" }), { fake: fakeSupabase({ watch }) });
+    const r = parseResult(json);
+    const call = fake.calls.find((c) => c.path.includes("get_watch_buckets"))!;
+    expect(call.body).toEqual({ p_from: "2026-12-24T15:00:00.000Z", p_to: "2026-12-25T15:00:00.000Z", p_bucket_min: 5 });
+    expect(r.isError).toBe(false);
+    expect(r.data.bucket_min).toBe(5);
+    expect(r.data.buckets[0]).toEqual({ at: "2026-12-25T07:00:00+09:00", src: "acc", min: 5, act: 0.05, trem: 10, trem_max: 20, trem_amp: 0.01 });
+    expect(r.data.daily).toEqual([{ date: "2026-12-25", worn_min: 8, sources: ["acc"], trem_mean: 25 }]);
+  });
+  it("get_watch_summary: 여러 날 기본 30분 칸, 1분 칸은 하루만, read 권한 필요", async () => {
+    const { fake } = await post(toolCall("get_watch_summary", { date: "2026-12-20", days: 7 }), { fake: fakeSupabase({ watch: [] }) });
+    expect((fake.calls.find((c) => c.path.includes("get_watch_buckets"))!.body as { p_bucket_min: number }).p_bucket_min).toBe(30);
+    expect(parseResult((await post(toolCall("get_watch_summary", { date: "2026-12-20", days: 2, bucket_min: 1 }))).json).data.error.code).toBe("INVALID_INPUT");
+    expect(parseResult((await post(toolCall("get_watch_summary", { date: "2026-12-20", days: 7, bucket_min: 5 }))).json).data.error.code).toBe("INVALID_INPUT");
+    expect((await post(toolCall("get_watch_summary", { date: "2026-12-20", bucket_min: 7 }))).json.result.isError).toBe(true);
+    const r = parseResult((await post(toolCall("get_watch_summary", { date: "2026-12-20" }), { fake: fakeSupabase({ scopes: ["request_write"] }) })).json);
+    expect(r.data.error.code).toBe("FORBIDDEN");
+  });
+  it("get_watch_summary: 자료 없으면 안내 메모", async () => {
+    const r = parseResult((await post(toolCall("get_watch_summary", { date: "2026-12-20" }), { fake: fakeSupabase({ watch: [] }) })).json);
+    expect(r.data.count).toBe(0);
+    expect(r.data.notes.join(" ")).toContain("올리기를 켜지 않았거나");
   });
 });
