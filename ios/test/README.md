@@ -10,3 +10,9 @@ iOS 보조 모듈(www/ios-native.js) 동작 시험 — jsdom으로 Capacitor 플
     cd ios/test && node watch-run.js ../../www
 
 2026-12-22 결과: 35개 전부 통과. 기존 run.js 28개도 그대로 통과.
+
+애플워치 요약 서버 올리기(www/watch-cloud.js, 설정 카드·로그인·동의·올리기·끄기, 가짜 서버):
+
+    cd ios/test && node watch-cloud-run.js ../../www
+
+2026-12-25 결과: 25개 전부 통과. 기존 run.js 28개, watch-run.js 35개도 그대로 통과.

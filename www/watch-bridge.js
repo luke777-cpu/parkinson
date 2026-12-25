@@ -5,7 +5,7 @@
    - 안드로이드·웹(PWA)에는 YKWatch 플러그인이 없어서 아무것도 하지 않는다(rowsFor가 늘 0).
    - 시계 자료는 약효일지 기록(db, localStorage yakhyo_log_v1)에 넣지 않는다.
      기록 형식·백업 파일·다른 기기와의 호환은 그대로다. 시계 자료는 아이폰 앱 폴더 파일에만 30일 남는다.
-   - 서버로 아무것도 올리지 않는다.
+   - 이 파일은 서버로 아무것도 올리지 않는다. 서버 올리기는 watch-cloud.js가 따로, 켰을 때만 한다.
    - "acc"(가속도 원자료) 값은 우리가 계산한 추정치라 검증되지 않았다. "mda"는 애플 알고리즘 결과. */
 (function(){
   "use strict";
@@ -19,6 +19,7 @@
   var ROW_H = 12;
 
   var minutes = [];            /* 시간순 [{t, src, act, trem, tremAmp, dysk, unk, n}] */
+  var extraListeners = [];     /* 새 분 요약이 들어왔을 때 부를 함수들(watch-cloud.js) */
   var plugin = null;
 
   function getPlugin(){
@@ -148,7 +149,10 @@
     plugin = getPlugin();
     if(!plugin) return Promise.resolve(false);
     try{
-      if(typeof plugin.addListener === "function") plugin.addListener("minutes", function(){ refresh(); });
+      if(typeof plugin.addListener === "function") plugin.addListener("minutes", function(){
+        refresh();
+        extraListeners.forEach(function(fn){ try{ fn(); }catch(e){} });
+      });
     }catch(e){}
     /* 앱으로 돌아올 때 시계에 "지금 보내 줘"를 부탁하고, 조금 뒤 새 자료를 읽는다 */
     document.addEventListener("visibilitychange", function(){
@@ -169,6 +173,12 @@
     aggregate: aggregate,
     refresh: refresh,
     status: function(){ return plugin ? Promise.resolve(plugin.getStatus()) : Promise.resolve({ supported: false }); },
+    /* watch-cloud.js(서버 올리기)용: 아이폰 앱 폴더의 분 요약을 그대로 꺼낸다 */
+    fetchMinutes: function(since){
+      if(!plugin) return Promise.resolve([]);
+      return Promise.resolve(plugin.getMinutes({ since: since })).then(function(r){ return (r && r.minutes) || []; });
+    },
+    onMinutes: function(fn){ if(typeof fn === "function") extraListeners.push(fn); },
     _setMinutes: function(list){ minutes = []; setMinutes(list); },
     _count: function(){ return minutes.length; },
     ready: null
