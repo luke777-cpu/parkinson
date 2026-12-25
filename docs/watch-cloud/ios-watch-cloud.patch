@@ -1,0 +1,583 @@
+From 4224582c883b62a1856c9e49517e4baee12c04d8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:18:41 +0000
+Subject: [PATCH] =?UTF-8?q?iOS:=20=EC=95=A0=ED=94=8C=EC=9B=8C=EC=B9=98=201?=
+ =?UTF-8?q?=EB=B6=84=20=EC=9A=94=EC=95=BD=EC=9D=84=20=ED=9A=8C=EC=9B=90?=
+ =?UTF-8?q?=ED=8C=90=20=EC=84=9C=EB=B2=84=EC=97=90=20=EC=98=AC=EB=A6=AC?=
+ =?UTF-8?q?=EA=B8=B0(=EC=84=A4=EC=A0=95=20=EC=B9=B4=EB=93=9C,=20=EA=B8=B0?=
+ =?UTF-8?q?=EB=B3=B8=20=EA=BA=BC=EC=A7=90,=20[=EC=84=A0=ED=83=9D]=20?=
+ =?UTF-8?q?=EB=8F=99=EC=9D=98)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- www/watch-cloud.js: 회원판 로그인, 켜기·끄기·끄고 지우기, 지금 올리기, 앱 열 때·새 자료·15분마다 올림
+- 1분 요약 필드만(t, src, act, trem, tremAmp, dysk, unk, n), 원자료·기록·메모 안 보냄
+- AI 전용 계정 거절, 다른 기기에서 끄면 따라 꺼짐
+- 처리방침에 선택 기능 한 단락
+- jsdom 시험 25개 추가, 기존 63개 그대로 통과
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ios/README-watch.md         |   7 +-
+ ios/test/README.md          |   6 +
+ ios/test/watch-cloud-run.js | 162 +++++++++++++++++++++++
+ www/index.html              |   5 +
+ www/privacy.html            |   6 +-
+ www/watch-bridge.js         |  14 +-
+ www/watch-cloud.js          | 252 ++++++++++++++++++++++++++++++++++++
+ 7 files changed, 447 insertions(+), 5 deletions(-)
+ create mode 100644 ios/test/watch-cloud-run.js
+ create mode 100644 www/watch-cloud.js
+
+diff --git a/ios/README-watch.md b/ios/README-watch.md
+index ca0f2c4..3817b5c 100644
+--- a/ios/README-watch.md
++++ b/ios/README-watch.md
+@@ -22,8 +22,11 @@
+   - 분홍 띠: 이상운동증(애플 API를 켠 뒤에만)
+   - 회색 밑줄: 시계를 차고 있던 시간(빈칸과 "떨림 없음"을 구별)
+   - 그래프를 누르면 그 30분의 떨림 %도 같이 보입니다.
+-- **안 하는 것:** 서버로 올리지 않습니다. 약효일지 기록(`yakhyo_log_v1`)과 백업 파일에도 넣지 않습니다.
+-  그래서 안드로이드·웹판과 기존 기록 형식은 그대로입니다. 시계 자료를 백업에 넣을지, 서버로 올릴지는 형이 정할 일로 남겨 뒀습니다.
++- **안 하는 것:** 약효일지 기록(`yakhyo_log_v1`)과 백업 파일에 넣지 않습니다. 그래서 안드로이드·웹판과 기존 기록 형식은 그대로입니다.
++- **서버 올리기(2026-12-25, 선택):** 설정 → Apple Watch 카드에서 회원판 계정으로 로그인하고 [선택] 동의 후 켜면
++  1분 요약만 회원판 서버 `diary_watch_minutes` 표에 올라갑니다(`www/watch-cloud.js`). 기본 꺼짐, 원자료는 안 올림.
++  앱을 열 때·새 자료가 올 때·켜져 있는 동안 15분마다 올리고, "끄고 서버 자료 지우기"로 서버 쪽을 다 지울 수 있습니다.
++  수빈이는 MCP `get_watch_summary`로 복약·상태 기록과 같이 읽습니다.
+ 
+ ## 두 가지 측정 경로
+ 
+diff --git a/ios/test/README.md b/ios/test/README.md
+index ac2b5ad..4650516 100644
+--- a/ios/test/README.md
++++ b/ios/test/README.md
+@@ -10,3 +10,9 @@ iOS 보조 모듈(www/ios-native.js) 동작 시험 — jsdom으로 Capacitor 플
+     cd ios/test && node watch-run.js ../../www
+ 
+ 2026-12-22 결과: 35개 전부 통과. 기존 run.js 28개도 그대로 통과.
++
++애플워치 요약 서버 올리기(www/watch-cloud.js, 설정 카드·로그인·동의·올리기·끄기, 가짜 서버):
++
++    cd ios/test && node watch-cloud-run.js ../../www
++
++2026-12-25 결과: 25개 전부 통과. 기존 run.js 28개, watch-run.js 35개도 그대로 통과.
+diff --git a/ios/test/watch-cloud-run.js b/ios/test/watch-cloud-run.js
+new file mode 100644
+index 0000000..409d449
+--- /dev/null
++++ b/ios/test/watch-cloud-run.js
+@@ -0,0 +1,162 @@
++// 애플워치 요약 서버 올리기 시험: www/watch-cloud.js (설정 카드·로그인·동의·올리기·끄기)
++//   cd www && python3 -m http.server 8765 &
++//   cd ios/test && npm i jsdom@26 && node watch-cloud-run.js ../../www
++// 실제 서버에 닿지 않는다(가짜 fetch). 서버 쪽 규칙은 supabase/tests/diary_watch_minutes.test.sql(pgTAP)이 본다.
++const { JSDOM, VirtualConsole } = require("jsdom");
++const path = require("path");
++const fs = require("fs");
++const WWW = process.argv[2];
++const sleep = ms => new Promise(r => setTimeout(r, ms));
++const res = []; const ok = (n, c, extra) => res.push([c ? "PASS" : "FAIL", n, extra || ""]);
++
++function fakeServer(opts = {}){
++  const calls = [];
++  const server = { enabled: false, rows: new Map(), agent: !!opts.agent };
++  const json = (status, body) => ({ ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body });
++  async function f(url, init = {}){
++    const u = new URL(url); const body = init.body ? JSON.parse(init.body) : undefined;
++    calls.push({ path: u.pathname + u.search, method: init.method || "GET", body, auth: (init.headers || {}).authorization });
++    if(!/hvfqujnazjlofjcxbeft\.supabase\.co$/.test(u.host)) return json(500, { message: "wrong host" });
++    if(u.pathname === "/auth/v1/token" && u.search.includes("password")){
++      if(body.password !== "pw-ok") return json(400, { msg: "Invalid login credentials" });
++      return json(200, { access_token: "AT1", refresh_token: "RT1", expires_in: 3600, user: { id: "u-1", email: body.email } });
++    }
++    if(u.pathname === "/auth/v1/logout") return json(204, {});
++    if(u.pathname === "/rest/v1/diary_agent_links") return json(200, server.agent ? [{ agent_id: "u-1" }] : []);
++    if(u.pathname === "/rest/v1/rpc/watch_upload_enable"){ server.enabled = true; server.consent = body.p_consent_version; return json(200, { enabled: true }); }
++    if(u.pathname === "/rest/v1/rpc/watch_upload_disable"){
++      server.enabled = false; const n = body.p_delete_data ? server.rows.size : 0; if(body.p_delete_data) server.rows.clear();
++      return json(200, { enabled: false, deleted_minutes: n });
++    }
++    if(u.pathname === "/rest/v1/rpc/watch_upload_status") return json(200, { enabled: server.enabled, minutes: server.rows.size, last_minute: null });
++    if(u.pathname === "/rest/v1/rpc/upload_watch_minutes"){
++      if(!server.enabled) return json(403, { code: "42501", message: "WATCH_UPLOAD_OFF" });
++      body.p_items.forEach(m => server.rows.set(m.t + "|" + m.src, m));
++      return json(200, { received: body.p_items.length, saved: body.p_items.length, skipped: 0 });
++    }
++    return json(404, { message: "nf" });
++  }
++  return { f, calls, server };
++}
++
++async function boot(platform, store, fake, preset){
++  const html = fs.readFileSync(path.join(WWW, "index.html"), "utf8");
++  const vc = new VirtualConsole(); const errs = [];
++  vc.on("jsdomError", e => errs.push(String(e.message || e)));
++  const listeners = {};
++  const YKWatch = {
++    getMinutes: async ({ since }) => ({ minutes: store.filter(m => m.t >= since) }),
++    getStatus: async () => ({ supported: true, count: store.length }),
++    requestSync: async () => ({ sent: true }),
++    addListener: (ev, fn) => { listeners[ev] = fn; return { remove(){} }; }
++  };
++  const dom = new JSDOM(html, { url: "http://localhost:8765/index.html", runScripts: "dangerously", resources: "usable", pretendToBeVisual: true, virtualConsole: vc,
++    beforeParse(win){
++      const plugins = platform === "ios" ? { YKWatch, Filesystem: { writeFile: async () => ({ uri: "file:///x" }), readFile: async () => { throw new Error("nf"); }, deleteFile: async () => {} } } : {};
++      win.Capacitor = { getPlatform: () => platform, Plugins: plugins, isPluginAvailable: n => !!plugins[n], registerPlugin: n => plugins[n] };
++      if(platform === "web") delete win.Capacitor;
++      win.matchMedia = win.matchMedia || (() => ({ matches: false, addListener(){}, removeListener(){}, addEventListener(){} }));
++      win.HTMLCanvasElement.prototype.getContext = () => null;
++      win.scrollTo = () => {};
++      win.fetch = fake.f;
++      win.confirm = () => true;
++      for(const [k, v] of Object.entries(preset || {})) win.localStorage.setItem(k, v);
++    }
++  });
++  await new Promise(r => dom.window.addEventListener("load", r));
++  await sleep(400);
++  return { dom, w: dom.window, errs, listeners };
++}
++const $ = (w, id) => w.document.getElementById(id);
++async function waitFor(fn, ms = 3000){ const t0 = Date.now(); while(Date.now() - t0 < ms){ if(fn()) return true; await sleep(50); } return false; }
++function minutes(n, startAgoMin){
++  const base = Math.floor((Date.now() - startAgoMin * 60000) / 60000) * 60000;
++  return Array.from({ length: n }, (_, i) => ({ t: base + i * 60000, src: "acc", act: 0.02, trem: i % 3 ? 0 : 40, tremAmp: 0.01, n: 3000 }));
++}
++
++(async () => {
++  /* C1 웹·안드로이드: 카드 숨김, 서버 호출 없음 */
++  for(const plat of ["web", "android"]){
++    const fake = fakeServer();
++    const { w, errs } = await boot(plat, [], fake);
++    ok(`C1 ${plat}: card hidden`, $(w, "watchCloudCard").style.display === "none" && !w.YK_WATCH_CLOUD);
++    ok(`C1 ${plat}: no network`, fake.calls.length === 0, JSON.stringify(fake.calls));
++    ok(`C1 ${plat}: errors`, errs.length === 0, errs.join(" | "));
++  }
++
++  /* C2 iOS: 처음엔 꺼짐·로그인 칸, 서버 호출 없음 */
++  {
++    const fake = fakeServer();
++    const store = minutes(30, 60);
++    const { w, errs } = await boot("ios", store, fake);
++    await w.YK_WATCH.ready; await sleep(100);
++    ok("C2 card shown with login form", $(w, "watchCloudCard").style.display === "" && !!$(w, "wcEmail") && !$(w, "wcToggle"));
++    ok("C2 nothing sent before login", fake.calls.length === 0);
++    // 틀린 비밀번호
++    $(w, "wcEmail").value = "me@example.test"; $(w, "wcPw").value = "bad"; $(w, "wcLogin").click();
++    await waitFor(() => /비밀번호를 확인|Check email or password/.test(($(w, "wcMsg") || {}).textContent || ""));
++    ok("C2 wrong password message", /비밀번호를 확인|Check email or password/.test(($(w, "wcMsg")||{}).textContent), $(w, "watchCloudCard").textContent.slice(-80));
++    // 로그인
++    $(w, "wcEmail").value = "me@example.test"; $(w, "wcPw").value = "pw-ok"; $(w, "wcLogin").click();
++    await waitFor(() => !!$(w, "wcOn"));
++    ok("C2 signed in, still off (consent box + 켜기)", !!$(w, "wcConsent") && !!$(w, "wcOn") && !$(w, "wcConsent").checked);
++    ok("C2 no upload after login alone", !fake.calls.some(c => c.path.includes("upload_watch_minutes")));
++    // 동의 없이 켜기 → 막힘
++    $(w, "wcOn").click(); await sleep(50);
++    ok("C2 turn on without consent blocked", /동의에 체크|Check the consent box/.test(($(w, "wcMsg")||{}).textContent) && !fake.server.enabled, $(w, "watchCloudCard").textContent.slice(-80));
++    // 동의하고 켜기 → 바로 올림
++    $(w, "wcConsent").checked = true; $(w, "wcConsent").onchange(); $(w, "wcOn").click();
++    await waitFor(() => fake.server.rows.size === 30);
++    ok("C2 enabled with consent version", fake.server.enabled && fake.server.consent === "watch-2026-12-25");
++    ok("C2 uploaded all 30 minutes", fake.server.rows.size === 30, String(fake.server.rows.size));
++    const up = fake.calls.find(c => c.path.includes("upload_watch_minutes"));
++    const keys = Object.keys(up.body.p_items[0]).sort().join(",");
++    ok("C2 only summary fields sent", keys === "act,n,src,t,trem,tremAmp", keys);
++    ok("C2 bearer token used", up.auth === "Bearer AT1");
++    await waitFor(() => !!$(w, "wcNow"));
++    ok("C2 on: shows 지금 올리기 / 끄기", !!$(w, "wcNow") && !!$(w, "wcOff") && !!$(w, "wcOffDelete"));
++    // 새 분이 들어오면 겹쳐서 다시 올림(줄 수는 덮어쓰기)
++    store.push(...minutes(5, 20).map(m => ({ ...m, t: m.t + 3600000 * 0 })));
++    const before = fake.calls.filter(c => c.path.includes("upload_watch_minutes")).length;
++    await w.YK_WATCH_CLOUD.upload(true);
++    ok("C2 second upload sent", fake.calls.filter(c => c.path.includes("upload_watch_minutes")).length === before + 1);
++    // 끄기(자료 둠)
++    $(w, "wcOff").click(); await waitFor(() => !!$(w, "wcOn"));
++    ok("C2 off keeps server data", !fake.server.enabled && fake.server.rows.size > 0);
++    const n0 = fake.calls.filter(c => c.path.includes("upload_watch_minutes")).length;
++    await w.YK_WATCH_CLOUD.upload(true);
++    ok("C2 no upload while off", fake.calls.filter(c => c.path.includes("upload_watch_minutes")).length === n0);
++    // 다시 켰다가 끄고 지우기
++    $(w, "wcConsent").checked = true; $(w, "wcConsent").onchange(); $(w, "wcOn").click();
++    await waitFor(() => !!$(w, "wcOffDelete"));
++    $(w, "wcOffDelete").click(); await waitFor(() => /지웠어요|deleted/.test(($(w, "wcMsg") || {}).textContent || ""));
++    ok("C2 off + delete clears server", !fake.server.enabled && fake.server.rows.size === 0);
++    ok("C2 diary records untouched", w.localStorage.getItem("yakhyo_log_v1") === null || !/watch/.test(w.localStorage.getItem("yakhyo_log_v1")));
++    ok("C2 errors", errs.length === 0, errs.join(" | "));
++  }
++
++  /* C3 AI 전용 계정은 거절 */
++  {
++    const fake = fakeServer({ agent: true });
++    const { w } = await boot("ios", minutes(3, 10), fake);
++    await w.YK_WATCH.ready; await sleep(100);
++    $(w, "wcEmail").value = "ai@example.test"; $(w, "wcPw").value = "pw-ok"; $(w, "wcLogin").click();
++    await waitFor(() => /AI 전용 계정|AI-only accounts/.test(($(w, "wcMsg") || {}).textContent || ""));
++    ok("C3 agent account refused, logged out", /AI 전용 계정|AI-only accounts/.test($(w, "wcMsg").textContent) && !!$(w, "wcEmail") && !w.localStorage.getItem("yk_watch_cloud_session_v1"));
++  }
++
++  /* C4 다른 기기에서 꺼졌으면 로컬도 꺼짐 */
++  {
++    const fake = fakeServer();
++    const session = JSON.stringify({ access_token: "AT1", refresh_token: "RT1", expires_at: Math.floor(Date.now() / 1000) + 3600, user_id: "u-1", email: "me@example.test" });
++    const { w } = await boot("ios", minutes(3, 10), fake, { yk_watch_cloud_session_v1: session, yk_watch_cloud_on_v1: "1" });
++    await w.YK_WATCH.ready;
++    await waitFor(() => !!$(w, "wcOn"));
++    ok("C4 server says off → local off", !w.YK_WATCH_CLOUD.isOn() && !!$(w, "wcOn"));
++  }
++
++  let fail = 0;
++  for(const r of res){ if(r[0] === "FAIL") fail++; console.log(r[0] + "  " + r[1] + "  " + r[2]); }
++  console.log(`${fail} failed / ${res.length}`);
++  process.exit(fail ? 1 : 0);
++})();
+diff --git a/www/index.html b/www/index.html
+index bc9bcee..82c9a15 100644
+--- a/www/index.html
++++ b/www/index.html
+@@ -627,6 +627,10 @@ body{font-size:calc(15px*var(--app-font-scale))}
+     </div>
+     <div class="disclaimer" style="margin-bottom:6px" data-i18n-html="notifyHint">앱 알림은 브라우저가 켜져 있을 때 동작해요. <b>앱을 완전히 끈 상태에서 확실히 알림을 받으려면</b> 위의 '폰 캘린더에 알람 등록'을 함께 쓰는 걸 권해요.</div>
+ 
++    <!-- iOS 전용: 애플워치 요약 서버 올리기(watch-cloud.js). 안드로이드·웹에서는 숨김 그대로 -->
++    <div class="section-label" id="watchCloudLabel" style="display:none">Apple Watch</div>
++    <div class="list-card no-print" id="watchCloudCard" style="display:none"></div>
++
+     <div class="section-label" data-i18n="data">데이터</div>
+     <div class="btn-row">
+       <button class="btn" id="exportBtn" data-i18n="backupExport">⬇ 백업 내보내기</button>
+@@ -689,6 +693,7 @@ body{font-size:calc(15px*var(--app-font-scale))}
+ 
+ <script src="ios-native.js"></script>
+ <script src="watch-bridge.js"></script>
++<script src="watch-cloud.js"></script>
+ <script src="shared-profile.js"></script>
+ <script src="phs-engine.js"></script>
+ <script src="phs-report.js"></script>
+diff --git a/www/privacy.html b/www/privacy.html
+index da0b13c..b4b9544 100644
+--- a/www/privacy.html
++++ b/www/privacy.html
+@@ -11,11 +11,15 @@ h1{font-size:22px} h2{font-size:17px;margin-top:28px}
+ </head>
+ <body>
+ <h1>약효일지 개인정보 처리방침</h1>
+-<p>최종 수정일: 2026-07-07</p>
++<p>최종 수정일: 2026-12-25</p>
+ 
+ <h2>1. 수집하는 정보</h2>
+ <p>약효일지는 회원가입, 로그인, 서버 전송이 없는 앱입니다. 사용자가 입력하는 복약 시간, 상태(ON/OFF/전환기), 증상, 생활 기록 등 모든 데이터는 <b>사용자의 기기 안(브라우저 localStorage)에만 저장</b>되며, 개발자를 포함한 어떠한 외부 서버로도 전송되지 않습니다.</p>
+ 
++<h3>아이폰 앱의 선택 기능: 애플워치 요약 서버 저장 (2026-12-25 추가)</h3>
++<p>아이폰 앱 설정에서 약효일지 회원판 계정으로 로그인하고 [선택] 동의 후 직접 켠 경우에만, 애플워치가 만든 <b>1분 요약</b>(움직임 양, 떨림 비율·세기 추정치, 애플 떨림 API를 쓰는 경우 이상운동증 비율, 각 분의 시각)이 약효일지 회원판 서버(Supabase, 서울)에 저장됩니다. 기본은 꺼져 있습니다.
++시계의 원자료(초당 50번 가속도), 약효일지 기록, 메모는 보내지 않습니다. 목적은 본인의 복약·상태 기록과 겹쳐 보기, 본인이 연결한 AI의 조회입니다. 설정의 "끄고 서버 자료 지우기"를 누르거나 회원 탈퇴하면 즉시 삭제됩니다. 이 기능을 켜지 않으면 위 1의 설명대로 어떤 정보도 서버로 가지 않습니다.</p>
++
+ <h2>2. 정보의 저장 및 보관</h2>
+ <p>모든 기록은 기기 로컬 저장소에만 남습니다. 앱을 삭제하거나 브라우저 데이터를 지우면 기록도 함께 삭제됩니다. 데이터 유실을 막기 위해 설정 탭의 "백업 내보내기" 기능으로 사용자가 직접 JSON 파일로 내보내 보관할 수 있습니다.</p>
+ 
+diff --git a/www/watch-bridge.js b/www/watch-bridge.js
+index 719f951..abde700 100644
+--- a/www/watch-bridge.js
++++ b/www/watch-bridge.js
+@@ -5,7 +5,7 @@
+    - 안드로이드·웹(PWA)에는 YKWatch 플러그인이 없어서 아무것도 하지 않는다(rowsFor가 늘 0).
+    - 시계 자료는 약효일지 기록(db, localStorage yakhyo_log_v1)에 넣지 않는다.
+      기록 형식·백업 파일·다른 기기와의 호환은 그대로다. 시계 자료는 아이폰 앱 폴더 파일에만 30일 남는다.
+-   - 서버로 아무것도 올리지 않는다.
++   - 이 파일은 서버로 아무것도 올리지 않는다. 서버 올리기는 watch-cloud.js가 따로, 켰을 때만 한다.
+    - "acc"(가속도 원자료) 값은 우리가 계산한 추정치라 검증되지 않았다. "mda"는 애플 알고리즘 결과. */
+ (function(){
+   "use strict";
+@@ -19,6 +19,7 @@
+   var ROW_H = 12;
+ 
+   var minutes = [];            /* 시간순 [{t, src, act, trem, tremAmp, dysk, unk, n}] */
++  var extraListeners = [];     /* 새 분 요약이 들어왔을 때 부를 함수들(watch-cloud.js) */
+   var plugin = null;
+ 
+   function getPlugin(){
+@@ -148,7 +149,10 @@
+     plugin = getPlugin();
+     if(!plugin) return Promise.resolve(false);
+     try{
+-      if(typeof plugin.addListener === "function") plugin.addListener("minutes", function(){ refresh(); });
++      if(typeof plugin.addListener === "function") plugin.addListener("minutes", function(){
++        refresh();
++        extraListeners.forEach(function(fn){ try{ fn(); }catch(e){} });
++      });
+     }catch(e){}
+     /* 앱으로 돌아올 때 시계에 "지금 보내 줘"를 부탁하고, 조금 뒤 새 자료를 읽는다 */
+     document.addEventListener("visibilitychange", function(){
+@@ -169,6 +173,12 @@
+     aggregate: aggregate,
+     refresh: refresh,
+     status: function(){ return plugin ? Promise.resolve(plugin.getStatus()) : Promise.resolve({ supported: false }); },
++    /* watch-cloud.js(서버 올리기)용: 아이폰 앱 폴더의 분 요약을 그대로 꺼낸다 */
++    fetchMinutes: function(since){
++      if(!plugin) return Promise.resolve([]);
++      return Promise.resolve(plugin.getMinutes({ since: since })).then(function(r){ return (r && r.minutes) || []; });
++    },
++    onMinutes: function(fn){ if(typeof fn === "function") extraListeners.push(fn); },
+     _setMinutes: function(list){ minutes = []; setMinutes(list); },
+     _count: function(){ return minutes.length; },
+     ready: null
+diff --git a/www/watch-cloud.js b/www/watch-cloud.js
+new file mode 100644
+index 0000000..16f8566
+--- /dev/null
++++ b/www/watch-cloud.js
+@@ -0,0 +1,252 @@
++/* 약효일지 애플워치 요약 → 회원판 서버 올리기(iOS 전용) — 2026-12-25
++   설정 탭 "애플워치 요약 서버에 올리기" 카드.
++
++   - 기본 꺼짐. 회원판(초대 코드로 가입한 계정)으로 로그인하고, [선택] 동의를 체크하고 켜야만 올라간다.
++   - 올리는 것: 시계가 만든 1분 요약(t, src, act, trem, tremAmp, dysk, unk, n)뿐. 50Hz 원자료·약효일지 기록·메모는 보내지 않는다.
++   - 서버: public.upload_watch_minutes (supabase/migrations/20261225090000_diary_watch_minutes.sql).
++     같은 (분, 출처)는 덮어쓰므로 여러 번 올려도 줄이 늘지 않는다.
++   - 언제: 앱을 열 때, 시계 자료가 새로 들어올 때, 앱이 켜져 있는 동안 15분마다, "지금 올리기".
++     아이폰 앱 안에 30일 남아 있으니 며칠 안 열어도 다음에 열 때 밀린 것까지 올라간다.
++   - AI 전용 계정·다른 사람 계정은 쓸 수 없다(서버 RLS가 막고, 화면에서도 먼저 막는다).
++   - 안드로이드·웹(PWA)에서는 카드를 숨기고 아무것도 하지 않는다. */
++(function(){
++  "use strict";
++  var CFG = {
++    url: "https://hvfqujnazjlofjcxbeft.supabase.co",
++    key: "sb_publishable_giZSWsc7mnrtfb745S2S-w_TyzkzhYA",   /* 공개 값(회원판 cloud-config.js와 같음) */
++    membersUrl: "https://luke777-cpu.github.io/parkinson/easteregg/members/"
++  };
++  var CONSENT_VERSION = "watch-2026-12-25";
++  var ON_KEY = "yk_watch_cloud_on_v1";
++  var SESSION_KEY = "yk_watch_cloud_session_v1";
++  var LAST_KEY = "yk_watch_cloud_last_v1";        /* {t: 올린 가장 늦은 분(ms), at: 올린 시각(ms), saved: 마지막 저장 수} */
++  var BATCH = 1000;
++  var OVERLAP_MS = 26 * 3600000;                   /* 늦게 도착한 분(애플 API 결과 등)도 다시 올리도록 겹쳐 올림 */
++  var KEEP_MS = 30 * 86400000;                     /* 아이폰 앱이 30일만 보관 */
++  var PERIOD_MS = 15 * 60000;
++
++  var watch = window.YK_WATCH;
++  if(!watch || !watch.isIOS) return;
++
++  function tr(ko, en){ try{ return (typeof currentLang === "function" && currentLang() === "en") ? en : ko; }catch(e){ return ko; } }
++  function esc(s){ return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]; }); }
++  function readJson(k){ try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } }
++  function writeJson(k, v){ try{ if(v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
++  function isOn(){ try{ return localStorage.getItem(ON_KEY) === "1"; }catch(e){ return false; } }
++  function setOn(v){ try{ if(v) localStorage.setItem(ON_KEY, "1"); else localStorage.removeItem(ON_KEY); }catch(e){} }
++
++  /* ---------- 네트워크 ---------- */
++  function netFetch(url, init){
++    var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
++    var t = ctrl ? setTimeout(function(){ ctrl.abort(); }, 15000) : null;
++    init = init || {}; if(ctrl) init.signal = ctrl.signal; init.cache = "no-store";
++    return fetch(url, init).finally(function(){ if(t) clearTimeout(t); });
++  }
++  function readBody(r){
++    return r.text().then(function(t){ var j = null; try{ j = t ? JSON.parse(t) : null; }catch(e){}
++      if(!r.ok){ var e = new Error((j && (j.message || j.msg || j.error_description)) || ("HTTP_" + r.status)); e.status = r.status; throw e; }
++      return j; });
++  }
++  function authCall(path, body){
++    return netFetch(CFG.url + "/auth/v1" + path, { method: "POST", headers: { apikey: CFG.key, "content-type": "application/json" }, body: JSON.stringify(body) }).then(readBody);
++  }
++  function storeToken(j){
++    var s = { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: j.expires_at || Math.floor(Date.now() / 1000) + (j.expires_in || 3600),
++              user_id: j.user && j.user.id, email: j.user && j.user.email };
++    writeJson(SESSION_KEY, s); return s;
++  }
++  function getSession(){ return readJson(SESSION_KEY); }
++  var refreshing = null;
++  function ensureSession(){
++    var s = getSession();
++    if(!s) return Promise.reject(Object.assign(new Error("NO_SESSION"), { status: 401 }));
++    if(s.expires_at && s.expires_at * 1000 > Date.now() + 60000) return Promise.resolve(s);
++    if(!refreshing){
++      refreshing = authCall("/token?grant_type=refresh_token", { refresh_token: s.refresh_token }).then(storeToken, function(e){
++        if(e && e.status >= 400 && e.status < 500) writeJson(SESSION_KEY, null);
++        throw e;
++      }).finally(function(){ refreshing = null; });
++    }
++    return refreshing;
++  }
++  function rest(method, path, body){
++    return ensureSession().then(function(s){
++      return netFetch(CFG.url + "/rest/v1" + path, { method: method,
++        headers: { apikey: CFG.key, authorization: "Bearer " + s.access_token, "content-type": "application/json", accept: "application/json" },
++        body: body === undefined ? undefined : JSON.stringify(body) }).then(readBody);
++    });
++  }
++  function rpc(name, args){ return rest("POST", "/rpc/" + name, args || {}); }
++
++  function signIn(email, pw){
++    return authCall("/token?grant_type=password", { email: email, password: pw }).then(storeToken).then(function(s){
++      /* AI 전용 계정이면 쓰지 않는다(서버도 막는다) */
++      return rest("GET", "/diary_agent_links?select=agent_id&agent_id=eq." + encodeURIComponent(s.user_id) + "&limit=1").then(function(rows){
++        if(rows && rows.length){ signOut(); throw Object.assign(new Error("AGENT_ACCOUNT"), { status: 403 }); }
++        return s;
++      });
++    });
++  }
++  function signOut(){
++    var s = getSession(); writeJson(SESSION_KEY, null); setOn(false);
++    if(!s) return Promise.resolve();
++    return netFetch(CFG.url + "/auth/v1/logout", { method: "POST", headers: { apikey: CFG.key, authorization: "Bearer " + s.access_token } }).catch(function(){});
++  }
++
++  function errText(e){
++    if(!e) return tr("알 수 없는 오류", "Unknown error");
++    if(e.message === "AGENT_ACCOUNT") return tr("AI 전용 계정으로는 쓸 수 없어요. 본인 회원 계정으로 로그인하세요.", "AI-only accounts can't be used. Sign in with your own account.");
++    if(e.name === "AbortError" || e.name === "TypeError") return tr("연결할 수 없어요. 시계 자료는 아이폰에 그대로 있고, 다음에 올라가요.", "Can't connect. Data stays on the phone and will upload later.");
++    if(e.status === 401 || e.message === "NO_SESSION") return tr("로그인이 필요해요", "Please sign in");
++    if(e.status === 400 && /invalid login credentials/i.test(e.message)) return tr("이메일 또는 비밀번호를 확인하세요", "Check email or password");
++    if(/WATCH_UPLOAD_OFF/.test(e.message)) return tr("서버에서 올리기가 꺼져 있어요. 다시 켜 주세요.", "Upload is off on the server. Turn it on again.");
++    if(e.status === 403) return tr("권한이 없어요", "Not allowed");
++    if(e.status === 429) return tr("요청이 많아요. 잠시 후 다시 해 주세요.", "Rate limited. Try later.");
++    if(e.status >= 500) return tr("서버가 응답하지 않아요. 다음에 다시 올라가요.", "Server unavailable. Will retry later.");
++    return tr("요청이 실패했어요", "Request failed");
++  }
++
++  /* ---------- 올리기 ---------- */
++  function clean(m){
++    var o = { t: m.t, src: m.src };
++    ["act", "trem", "tremAmp", "dysk", "unk", "n"].forEach(function(k){ if(typeof m[k] === "number" && isFinite(m[k])) o[k] = m[k]; });
++    return o;
++  }
++  var uploading = null;
++  var ui = { msg: "", busy: false, server: null, consent: false };
++
++  function upload(manual){
++    if(!isOn() || !getSession()) return Promise.resolve(null);
++    if(uploading) return uploading;
++    var last = readJson(LAST_KEY) || {};
++    var since = last.t ? Math.max(0, last.t - OVERLAP_MS) : Date.now() - KEEP_MS;
++    uploading = watch.fetchMinutes(since).then(function(list){
++      list = (list || []).filter(function(m){ return m && typeof m.t === "number" && (m.src === "acc" || m.src === "mda"); })
++        .sort(function(a, b){ return a.t - b.t; }).map(clean);
++      var saved = 0, maxT = last.t || 0, i = 0;
++      function next(){
++        if(i >= list.length) return Promise.resolve();
++        var part = list.slice(i, i + BATCH); i += BATCH;
++        return rpc("upload_watch_minutes", { p_items: part }).then(function(r){
++          saved += (r && r.saved) || 0;
++          maxT = Math.max(maxT, part[part.length - 1].t);
++          writeJson(LAST_KEY, { t: maxT, at: Date.now(), saved: saved });  /* 중간에 끊겨도 여기까지는 다음에 안 다시 함 */
++          return next();
++        });
++      }
++      return next().then(function(){
++        writeJson(LAST_KEY, { t: maxT || last.t || 0, at: Date.now(), saved: saved, sent: list.length });
++        if(manual) ui.msg = list.length ? tr(list.length + "분치를 올렸어요", "Uploaded " + list.length + " minutes") : tr("새로 올릴 시계 자료가 없어요", "Nothing new to upload");
++        return { sent: list.length, saved: saved };
++      });
++    }).catch(function(e){
++      if(e && /WATCH_UPLOAD_OFF/.test(e.message)) setOn(false);
++      if(e && e.status === 401) { /* 세션 만료 → 다시 로그인 */ }
++      ui.msg = errText(e);
++      return null;
++    }).finally(function(){ uploading = null; render(); });
++    return uploading;
++  }
++
++  function refreshServerStatus(){
++    if(!getSession()) return Promise.resolve();
++    return rpc("watch_upload_status").then(function(st){
++      ui.server = st;
++      if(st && st.enabled === false && isOn()) setOn(false);   /* 다른 기기에서 끈 경우 */
++    }).catch(function(){}).finally(render);
++  }
++
++  /* ---------- 화면 ---------- */
++  function fmtTime(ms){
++    if(!ms) return "-";
++    var d = new Date(ms); function p(n){ return ("0" + n).slice(-2); }
++    return (d.getMonth() + 1) + "/" + d.getDate() + " " + p(d.getHours()) + ":" + p(d.getMinutes());
++  }
++  function host(){ return document.getElementById("watchCloudCard"); }
++  function render(){
++    var h = host(); if(!h) return;
++    var lbl = document.getElementById("watchCloudLabel");
++    if(lbl) lbl.style.display = ""; h.style.display = "";
++    var s = getSession(), on = isOn(), last = readJson(LAST_KEY) || {};
++    var html = '<div class="li"><div class="grow"><div class="name">' + tr("애플워치 요약 서버에 올리기", "Upload Apple Watch summary") + '</div><div class="meta">' +
++      tr("켜면 시계가 만든 1분 요약(움직임·떨림 추정치)만 회원판 서버에 올라가, 복약·상태 기록과 함께 볼 수 있어요. 원자료·약효일지 기록·메모는 보내지 않아요. 기본은 꺼짐이에요.",
++         "When on, only the watch's 1-minute summary (movement/tremor estimates) is uploaded to the members server. Raw data, diary records and notes are never sent. Off by default.") +
++      ' <a href="privacy.html" target="_blank" rel="noopener">' + tr("개인정보 처리방침", "Privacy policy") + '</a></div></div>' +
++      (s ? '<div class="toggle' + (on ? ' on' : '') + '" id="wcToggle" role="switch" aria-checked="' + on + '"></div>' : '') + '</div>';
++    if(!s){
++      html += '<div class="li" style="flex-wrap:wrap; gap:6px"><div class="meta" style="width:100%">' +
++        tr("약효일지 회원판에서 가입한 계정으로 로그인하세요. 가입은 초대 코드로 회원판에서 해요.", "Sign in with your members account (sign-up is on the members site with an invite code).") + '</div>' +
++        '<input id="wcEmail" type="email" autocomplete="username" placeholder="' + tr("이메일", "Email") + '" style="flex:1; min-width:150px">' +
++        '<input id="wcPw" type="password" autocomplete="current-password" placeholder="' + tr("비밀번호", "Password") + '" style="flex:1; min-width:130px">' +
++        '<button class="btn" id="wcLogin" style="width:auto"' + (ui.busy ? " disabled" : "") + '>' + tr("로그인", "Sign in") + '</button></div>';
++    } else {
++      html += '<div class="li"><div class="grow"><div class="meta">' + tr("로그인됨", "Signed in") + ': ' + esc(s.email || "") + '</div></div>' +
++        '<button class="btn ghost" id="wcLogout" style="width:auto">' + tr("로그아웃", "Sign out") + '</button></div>';
++      if(!on){
++        html += '<div class="li" style="flex-wrap:wrap; gap:6px"><label style="display:flex; gap:8px; align-items:flex-start"><input id="wcConsent" type="checkbox" style="width:auto; margin-top:3px"' + (ui.consent ? " checked" : "") + '><span class="meta">' +
++          tr("[선택] 애플워치 요약 서버 저장 동의 — 항목: 1분마다의 움직임 양·떨림 비율과 세기 추정치(애플 떨림 API 허가 뒤에는 이상운동증 비율도), 시각. " +
++             "목적: 내 복약·상태 기록과 겹쳐 보기, 내가 연결한 AI의 조회. 보관: '끄고 서버 자료 지우기'를 누르거나 탈퇴하면 삭제. 동의하지 않아도 앱과 시계는 그대로 쓸 수 있어요.",
++             "[Optional] Consent to store watch summaries — per-minute movement and tremor estimates (and dyskinesia ratio once Apple's API is approved) with times; " +
++             "to view with your diary and for AIs you link; deleted when you choose 'Turn off and delete' or leave. The app and watch work without it.") +
++          '</span></label><button class="btn" id="wcOn" style="width:auto"' + (ui.busy ? " disabled" : "") + '>' + tr("켜기", "Turn on") + '</button></div>';
++      } else {
++        var st = ui.server;
++        html += '<div class="li"><div class="grow"><div class="meta">' +
++          tr("마지막으로 올린 때", "Last upload") + ': ' + fmtTime(last.at) +
++          (st && typeof st.minutes === "number" ? ' · ' + tr("서버에 " + st.minutes + "분", st.minutes + " min on server") : '') +
++          (st && st.last_minute ? ' · ' + tr("가장 최근 분 ", "latest ") + fmtTime(Date.parse(st.last_minute)) : '') +
++          '</div></div><button class="btn" id="wcNow" style="width:auto"' + (ui.busy || uploading ? " disabled" : "") + '>' + tr("지금 올리기", "Upload now") + '</button></div>' +
++          '<div class="li" style="gap:6px"><button class="btn ghost" id="wcOff" style="width:auto">' + tr("끄기", "Turn off") + '</button>' +
++          '<button class="btn ghost" id="wcOffDelete" style="width:auto">' + tr("끄고 서버 자료 지우기", "Turn off and delete") + '</button></div>';
++      }
++    }
++    if(ui.msg) html += '<div class="li"><div class="meta" id="wcMsg">' + esc(ui.msg) + '</div></div>';
++    h.innerHTML = html;
++    bind();
++  }
++  function click(id, fn){ var b = document.getElementById(id); if(b) b.onclick = fn; }
++  function busy(p){ ui.busy = true; render(); return p.finally(function(){ ui.busy = false; render(); }); }
++  function bind(){
++    click("wcLogin", function(){
++      var em = (document.getElementById("wcEmail").value || "").trim(), pw = document.getElementById("wcPw").value || "";
++      if(!em || !pw){ ui.msg = tr("이메일과 비밀번호를 넣어 주세요", "Enter email and password"); render(); return; }
++      ui.msg = "";
++      busy(signIn(em, pw).then(function(){ ui.msg = tr("로그인했어요", "Signed in"); return refreshServerStatus(); }, function(e){ ui.msg = errText(e); }));
++    });
++    click("wcLogout", function(){ ui.server = null; ui.msg = ""; busy(signOut()); });
++    var c = document.getElementById("wcConsent"); if(c) c.onchange = function(){ ui.consent = c.checked; };
++    click("wcOn", function(){
++      if(!ui.consent){ ui.msg = tr("동의에 체크해야 켤 수 있어요", "Check the consent box to turn on"); render(); return; }
++      busy(rpc("watch_upload_enable", { p_consent_version: CONSENT_VERSION }).then(function(){
++        setOn(true); ui.msg = tr("켰어요. 지금 올리는 중이에요.", "On. Uploading now.");
++        return upload(true).then(refreshServerStatus);
++      }, function(e){ ui.msg = errText(e); }));
++    });
++    click("wcNow", function(){ ui.msg = tr("올리는 중…", "Uploading…"); render(); upload(true).then(refreshServerStatus); });
++    click("wcToggle", function(){ var b = document.getElementById(isOn() ? "wcOff" : "wcOn"); if(b) b.click(); });
++    click("wcOff", function(){ turnOff(false); });
++    click("wcOffDelete", function(){
++      if(!window.confirm(tr("서버에 올라간 시계 요약을 모두 지울까요? 아이폰 안의 자료는 그대로예요. 되돌릴 수 없어요.",
++                             "Delete all uploaded watch summaries from the server? Data on this phone stays. This can't be undone."))) return;
++      turnOff(true);
++    });
++  }
++  function turnOff(del){
++    busy(rpc("watch_upload_disable", { p_delete_data: !!del }).then(function(r){
++      setOn(false); ui.consent = false;
++      if(del) writeJson(LAST_KEY, null);
++      ui.msg = del ? tr("껐고, 서버 자료 " + ((r && r.deleted_minutes) || 0) + "분을 지웠어요", "Off; deleted " + ((r && r.deleted_minutes) || 0) + " minutes") : tr("껐어요. 서버 자료는 남아 있어요.", "Off. Server data kept.");
++      return refreshServerStatus();
++    }, function(e){ ui.msg = errText(e); }));
++  }
++
++  /* ---------- 언제 올리나 ---------- */
++  var debounce = null;
++  function soon(ms){ clearTimeout(debounce); debounce = setTimeout(function(){ upload(false).then(function(r){ if(r) refreshServerStatus(); }); }, ms); }
++  if(watch.onMinutes) watch.onMinutes(function(){ soon(20000); });
++  document.addEventListener("visibilitychange", function(){ if(document.visibilityState === "visible") soon(8000); });
++  setInterval(function(){ if(document.visibilityState !== "hidden") soon(0); }, PERIOD_MS);
++
++  window.YK_WATCH_CLOUD = { upload: upload, isOn: isOn, render: render, _cfg: CFG, _consentVersion: CONSENT_VERSION };
++  Promise.resolve(watch.ready).then(function(){ render(); if(getSession()) refreshServerStatus(); if(isOn()) soon(5000); });
++})();
+-- 
+2.43.0
+
