@@ -34,7 +34,7 @@ struct ContentView: View {
                     Text(msg).font(.caption2).foregroundStyle(.orange)
                 }
 
-                Button("기록 켜기·늘리기") { store.startRecording() }
+                Button("기록 켜기·늘리기") { store.startRecording(force: true) }
                     .disabled(!store.isAvailable)
                 Button {
                     Task { await store.runCycle(budget: 25) }

@@ -43,13 +43,24 @@ final class WatchReceiver: NSObject, WCSessionDelegate {
         return o
     }
 
-    /// 시계가 켜져 있고 닿으면 "지금 처리해서 보내 줘"라고 부탁한다.
+    /// "지금 처리해서 보내 줘". 시계가 닿으면 바로(sendMessage), 안 닿으면 transferUserInfo로 줄 세워
+    /// 시계 앱을 백그라운드로 깨운다(깨면 기록도 12시간으로 늘린다). 줄이 쌓이지 않게 30분에 한 번만.
     @discardableResult
     func requestSync() -> Bool {
-        guard let s = session, s.activationState == .activated, s.isReachable else { return false }
-        s.sendMessage(["cmd": "sync"], replyHandler: nil, errorHandler: nil)
+        guard let s = session, s.activationState == .activated else { return false }
+        if s.isReachable {
+            s.sendMessage(["cmd": "sync"], replyHandler: nil, errorHandler: nil)
+            return true
+        }
+        guard s.isPaired, s.isWatchAppInstalled else { return false }
+        let now = Date()
+        if let last = lastQueuedSync, now.timeIntervalSince(last) < 30 * 60 { return false }
+        let alreadyQueued = s.outstandingUserInfoTransfers.contains { ($0.userInfo["cmd"] as? String) == "sync" }
+        if !alreadyQueued { s.transferUserInfo(["cmd": "sync"]) }
+        lastQueuedSync = now
         return true
     }
+    private var lastQueuedSync: Date?
 
     // MARK: 저장
     private static var fileURL: URL {
@@ -87,7 +98,10 @@ final class WatchReceiver: NSObject, WCSessionDelegate {
     }
 
     // MARK: WCSessionDelegate
-    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {}
+    func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        // 앱을 새로 켤 때도 시계를 한 번 깨운다(돌아올 때는 watch-bridge.js가 부탁한다)
+        if activationState == .activated { DispatchQueue.main.async { self.requestSync() } }
+    }
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }   // 시계를 바꿨을 때
 

@@ -12,7 +12,8 @@ protocol MotionSource: AnyObject {
     /// 기록(감시)이 언제까지 켜져 있는가. 모르면 nil
     var recordingUntil: Date? { get }
     /// 기록을 켜거나 늘린다. 처음 부르면 "동작 및 피트니스" 허락 창이 뜬다.
-    func ensureRecording()
+    /// force면 남은 시간과 상관없이 지금부터 최대 길이로 다시 늘린다(버튼).
+    func ensureRecording(force: Bool)
     /// from ~ to 사이를 1분 단위로 읽는다. deadline이 지나면 멈추고 어디까지 했는지 돌려준다.
     func minutes(from: Date, to: Date, deadline: Date) async -> (minutes: [WatchMinute], processedUntil: Date)
     /// 지금 읽을 수 있는 가장 늦은 시각(원자료가 아직 처리 안 된 앞부분은 뺀다)

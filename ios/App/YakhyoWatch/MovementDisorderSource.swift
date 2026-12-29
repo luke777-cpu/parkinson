@@ -27,9 +27,9 @@ final class MovementDisorderSource: MotionSource {
 
     var recordingUntil: Date? { manager.monitorKinesiasExpirationDate() }
 
-    func ensureRecording() {
+    func ensureRecording(force: Bool) {
         let now = Date()
-        if let until = recordingUntil, until.timeIntervalSince(now) > Self.renewWhenLeft { return }
+        if !force, let until = recordingUntil, until.timeIntervalSince(now) > Self.renewWhenLeft { return }
         manager.monitorKinesias(forDuration: Self.maxDuration)
     }
 

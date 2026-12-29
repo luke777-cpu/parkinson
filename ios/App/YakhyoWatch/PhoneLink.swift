@@ -44,4 +44,11 @@ final class PhoneLink: NSObject, WCSessionDelegate {
             NotificationCenter.default.post(name: Self.syncRequested, object: nil)
         }
     }
+
+    /// 아이폰이 시계가 안 닿을 때 transferUserInfo로 보낸 "sync". 시계 앱을 백그라운드로 깨운다.
+    func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if (userInfo["cmd"] as? String) == "sync" {
+            NotificationCenter.default.post(name: Self.syncRequested, object: nil)
+        }
+    }
 }

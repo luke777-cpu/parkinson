@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
 import WatchKit
+import UserNotifications
+import WatchConnectivity
 
 /// 시계 앱의 일 순서: 기록 켜 두기 → 밀린 원자료를 1분 지표로 바꾸기 → 아이폰에 보내기.
 /// 앱을 열 때, 백그라운드 새로 고침 때, 아이폰이 부탁할 때 같은 runCycle을 돈다.
@@ -45,10 +47,11 @@ final class WatchStore: ObservableObject {
 
     var isAvailable: Bool { source.isAvailable }
 
-    /// 기록 켜기/늘리기(버튼)
-    func startRecording() {
-        source.ensureRecording()
+    /// 기록 켜기/늘리기. 버튼은 force(언제나 지금부터 12시간), 자동은 남은 시간이 11시간 이하일 때만.
+    func startRecording(force: Bool = false) {
+        source.ensureRecording(force: force)
         recordingUntil = source.recordingUntil
+        RecordingReminder.schedule(until: recordingUntil)
         if processedUntil == nil {
             // 처음이면 지금부터 읽는다(그 앞에는 원자료가 없다)
             let now = Date().minuteFloor
@@ -104,6 +107,19 @@ final class WatchStore: ObservableObject {
         shared.scheduleNextRefresh()
     }
 
+    /// 아이폰이 transferUserInfo로 "sync"를 보내 시계 앱을 깨웠을 때.
+    /// 시스템이 받을 것을 다 넘겨줄 때까지(최대 몇 초) 기다렸다가 끝낸다.
+    static func connectivityCycle() async {
+        PhoneLink.shared.activate()
+        await shared.runCycle(budget: 8)
+        shared.scheduleNextRefresh()
+        var waited = 0
+        while WCSession.isSupported(), WCSession.default.hasContentPending, waited < 10 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            waited += 1
+        }
+    }
+
     /// 다음 백그라운드 새로 고침 예약(시계가 정하는 대로 대략 30분 뒤)
     func scheduleNextRefresh() {
         WKApplication.shared().scheduleBackgroundRefresh(
@@ -135,5 +151,49 @@ final class WatchStore: ObservableObject {
         let cutoff = Date().addingTimeInterval(-3 * 24 * 3600).epochMs
         let keep = p.filter { $0.t >= cutoff }
         if let d = try? JSONEncoder().encode(keep) { try? d.write(to: url, options: .atomic) }
+    }
+}
+
+/// 기록이 끝나기 30분 전에 시계 알림을 띄운다. 누르면 앱이 열리고 → 기록이 다시 12시간으로 늘어난다.
+/// 앱이 깰 때마다 새 끝 시각으로 다시 잡으므로, 계속 이어지고 있으면 알림은 울리지 않는다.
+/// (12-29 끊김: CMSensorRecorder는 한 번에 12시간까지만 기록하고, 늘리는 건 앱이 돌 때뿐이다.)
+enum RecordingReminder {
+    static let id = "yk.recording.ending"
+    static let lead: TimeInterval = 30 * 60
+    private static let askedKey = "yk.notif.asked"
+
+    /// 알림 시각. 끝이 없거나 이미 30분 안쪽이면 nil(지금 막 늘렸으면 생기지 않는다)
+    static func fireDate(until: Date?, now: Date = Date()) -> Date? {
+        guard let until else { return nil }
+        let at = until.addingTimeInterval(-lead)
+        return at > now.addingTimeInterval(60) ? at : nil
+    }
+
+    static func schedule(until: Date?) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        guard let at = fireDate(until: until) else { return }
+        let add = {
+            let content = UNMutableNotificationContent()
+            content.title = "약효일지 기록이 곧 끝나요"
+            content.body = "눌러서 열면 12시간 더 이어서 기록해요."
+            content.sound = .default
+            let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: at)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+        }
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                add()
+            case .notDetermined:
+                // 처음 한 번만 묻는다
+                guard !UserDefaults.standard.bool(forKey: askedKey) else { return }
+                UserDefaults.standard.set(true, forKey: askedKey)
+                center.requestAuthorization(options: [.alert, .sound]) { ok, _ in if ok { add() } }
+            default:
+                break
+            }
+        }
     }
 }

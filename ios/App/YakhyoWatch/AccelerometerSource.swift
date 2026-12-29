@@ -15,8 +15,10 @@ final class AccelerometerSource: MotionSource {
     private let untilKey = "yk.acc.recordingUntil"
     static let maxDuration: TimeInterval = 12 * 3600
     static let keepDays: TimeInterval = 3 * 24 * 3600
-    /// 이 만큼 남았으면 새로 늘린다
-    static let renewWhenLeft: TimeInterval = 6 * 3600
+    /// 남은 시간이 이보다 적으면 새로 늘린다.
+    /// 12-29: 예전 6시간이면 앱이 깨어도 대부분 늘리지 않아, 앱이 12시간 넘게 안 깨면 기록이 끊겼다.
+    /// 이제 마지막으로 늘린 지 1시간만 지나도 앱이 깰 때마다 다시 12시간으로 늘린다.
+    static let renewWhenLeft: TimeInterval = 11 * 3600
     /// 원자료가 막 들어온 앞부분은 아직 못 읽을 수 있어 비워 둔다
     static let settleDelay: TimeInterval = 3 * 60
     /// 한 번에 읽는 길이(너무 길면 느리다)
@@ -29,12 +31,18 @@ final class AccelerometerSource: MotionSource {
         return t > 0 ? Date(timeIntervalSince1970: t) : nil
     }
 
-    func ensureRecording() {
+    func ensureRecording(force: Bool) {
         guard isAvailable else { return }
         let now = Date()
-        if let until = recordingUntil, until.timeIntervalSince(now) > Self.renewWhenLeft { return }
+        if !force, !Self.shouldRenew(until: recordingUntil, now: now) { return }
         recorder.recordAccelerometer(forDuration: Self.maxDuration)
         defaults.set(now.addingTimeInterval(Self.maxDuration).timeIntervalSince1970, forKey: untilKey)
+    }
+
+    /// 늘릴 때인가(기록이 없거나, 끝났거나, 남은 시간이 renewWhenLeft보다 적을 때)
+    static func shouldRenew(until: Date?, now: Date) -> Bool {
+        guard let until else { return true }
+        return until.timeIntervalSince(now) <= renewWhenLeft
     }
 
     func latestReadable(now: Date) -> Date { now.addingTimeInterval(-Self.settleDelay).minuteFloor }

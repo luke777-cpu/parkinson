@@ -6,6 +6,7 @@
 # 선택 Variables (없으면 기본값):
 #   IOS_BUNDLE_ID   기본 kr.parkinson.medicationdiary (시계 앱은 뒤에 .watchkitapp)
 #   APPLE_TEAM_ID   없으면 번들 ID 정보에서 알아냄
+# 커밋 메시지에 [build-only]가 있으면 아카이브(컴파일)까지만 하고 테스트플라이트에 올리지 않는다.
 # 서명: 인증서·프로파일 파일 없이, Xcode 자동 서명 + API 키(클라우드 관리 인증서)로 내보낼 때 서명한다.
 name: iOS TestFlight
 
@@ -112,6 +113,8 @@ jobs:
           ls "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app/Watch/"
 
       - name: 서명해서 테스트플라이트에 올리기
+        # 커밋 메시지에 [build-only]가 있으면 빌드(컴파일)만 확인하고 올리지 않는다
+        if: ${{ !contains(github.event.head_commit.message, '[build-only]') }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
