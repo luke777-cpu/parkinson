@@ -630,6 +630,9 @@ body{font-size:calc(15px*var(--app-font-scale))}
     <!-- iOS 전용: 애플워치 요약 서버 올리기(watch-cloud.js). 안드로이드·웹에서는 숨김 그대로 -->
     <div class="section-label" id="watchCloudLabel" style="display:none">회원판 · 시계 자료</div>
     <div class="list-card no-print" id="watchCloudCard" style="display:none"></div>
+    <!-- iOS 전용: 건강 앱(수면·심박·걸음·움직임) 서버 올리기(health-cloud.js). 안드로이드·웹에서는 숨김 그대로 -->
+    <div class="section-label" id="healthCloudLabel" style="display:none">회원판 · 건강 앱 자료</div>
+    <div class="list-card no-print" id="healthCloudCard" style="display:none"></div>
 
     <div class="section-label" data-i18n="data">데이터</div>
     <div class="btn-row">
@@ -694,6 +697,7 @@ body{font-size:calc(15px*var(--app-font-scale))}
 <script src="ios-native.js"></script>
 <script src="watch-bridge.js"></script>
 <script src="watch-cloud.js"></script>
+<script src="health-cloud.js"></script>
 <script src="shared-profile.js"></script>
 <script src="phs-engine.js"></script>
 <script src="phs-report.js"></script>

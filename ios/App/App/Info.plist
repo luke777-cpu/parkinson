@@ -13,6 +13,8 @@
 		<string>ko</string>
 		<string>en</string>
 	</array>
+	<key>NSHealthShareUsageDescription</key>
+	<string>회원판에 건강 앱 자료 올리기를 켜면, 수면·심박·걸음·서 있던 시간·운동 기록을 읽어 회원판 서버에 올리고 복약·상태 기록과 겹쳐 봐요. 건강 앱에 쓰지는 않아요.</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>CFBundleExecutable</key>

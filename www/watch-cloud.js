@@ -204,6 +204,8 @@
     if(ui.msg) html += '<div class="li"><div class="meta" id="wcMsg">' + esc(ui.msg) + '</div></div>';
     h.innerHTML = html;
     bind();
+    /* 같은 로그인을 쓰는 건강 앱 자료 카드(health-cloud.js)도 다시 그린다 */
+    try{ if(window.YK_HEALTH_CLOUD) window.YK_HEALTH_CLOUD.render(); }catch(e){}
   }
   function click(id, fn){ var b = document.getElementById(id); if(b) b.onclick = fn; }
   function busy(p){ ui.busy = true; render(); return p.finally(function(){ ui.busy = false; render(); }); }
@@ -262,6 +264,8 @@
   document.addEventListener("visibilitychange", function(){ if(document.visibilityState === "visible") soon(8000); });
   setInterval(function(){ if(document.visibilityState !== "hidden") soon(0); }, PERIOD_MS);
 
-  window.YK_WATCH_CLOUD = { upload: upload, isOn: isOn, render: render, _cfg: CFG, _consentVersion: CONSENT_VERSION };
+  window.YK_WATCH_CLOUD = { upload: upload, isOn: isOn, render: render, _cfg: CFG, _consentVersion: CONSENT_VERSION,
+    /* health-cloud.js가 같은 회원판 로그인으로 서버를 부를 때 쓴다 */
+    rpc: rpc, getSession: getSession, errText: errText };
   Promise.resolve(watch.ready).then(function(){ render(); if(getSession()) refreshServerStatus(); if(isOn()) soon(5000); });
 })();

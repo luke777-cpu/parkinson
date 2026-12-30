@@ -4,6 +4,7 @@
 1. 번들 ID 두 개(아이폰 앱, 시계 앱)가 형 계정에 있는지 보고, 없으면 등록한다.
 2. 팀 ID를 알아낸다(APPLE_TEAM_ID 변수가 있으면 그걸 쓴다).
 3. App Store Connect에 앱이 만들어져 있는지 본다. 없으면 긴 빌드 전에 멈추고 할 일을 알려 준다.
+4. ENSURE_HEALTHKIT=1이면(올리기·서명 확인 때만) 아이폰 앱 번들 ID에 HealthKit 기능을 켠다(이미 켜져 있으면 그대로).
 
 표준 라이브러리 + openssl만 쓴다(설치할 것 없음).
 환경 변수: ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_PATH, BUNDLE_BASE, (선택) APPLE_TEAM_ID
@@ -107,6 +108,23 @@ def ensure_bundle(token, ident, name):
     fail(f"번들 ID 등록 실패 (HTTP {st}): {json.dumps(js, ensure_ascii=False)[:400]}")
 
 
+def ensure_capability(token, bundle, cap):
+    st, js = call(token, "GET", f"/bundleIds/{bundle['id']}/bundleIdCapabilities?limit=200")
+    if st != 200:
+        fail(f"번들 ID 기능 조회 실패 (HTTP {st}): {json.dumps(js, ensure_ascii=False)[:400]}")
+    have = {d["attributes"].get("capabilityType") for d in js.get("data", [])}
+    if cap in have:
+        print(f"{cap} 기능 이미 켜져 있음: {bundle['attributes'].get('identifier')}")
+        return
+    st, js = call(token, "POST", "/bundleIdCapabilities", {
+        "data": {"type": "bundleIdCapabilities", "attributes": {"capabilityType": cap},
+                 "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": bundle["id"]}}}},
+    })
+    if st not in (200, 201):
+        fail(f"{cap} 기능 켜기 실패 (HTTP {st}): {json.dumps(js, ensure_ascii=False)[:400]}")
+    print(f"{cap} 기능 새로 켬: {bundle['attributes'].get('identifier')}")
+
+
 def main():
     key_id = os.environ["ASC_KEY_ID"].strip()
     issuer = os.environ["ASC_ISSUER_ID"].strip()
@@ -116,6 +134,8 @@ def main():
 
     app_b = ensure_bundle(token, base, "Yakhyo Ilji")
     ensure_bundle(token, base + ".watchkitapp", "Yakhyo Ilji Watch")
+    if os.environ.get("ENSURE_HEALTHKIT", "").strip() == "1":
+        ensure_capability(token, app_b, "HEALTHKIT")
 
     team = os.environ.get("APPLE_TEAM_ID", "").strip() or app_b["attributes"].get("seedId", "")
     if not team:

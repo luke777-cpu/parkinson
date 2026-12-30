@@ -1,0 +1,797 @@
+From a79b0495ab87287ea352c9357a51977ba96e0c5e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 30 Dec 2026 22:55:03 +0000
+Subject: [PATCH] =?UTF-8?q?=EA=B1=B4=EA=B0=95=20=EC=95=B1=20=EC=9E=90?=
+ =?UTF-8?q?=EB=A3=8C:=20=EC=84=9C=EB=B2=84=20=ED=91=9C(diary=5Fhealth=5Fsa?=
+ =?UTF-8?q?mples)=C2=B7=EC=BC=9C=EA=B8=B0=20=EB=8F=99=EC=9D=98=C2=B7?=
+ =?UTF-8?q?=EC=98=AC=EB=A6=AC=EA=B8=B0/=EC=9D=BD=EA=B8=B0=20=ED=95=A8?=
+ =?UTF-8?q?=EC=88=98=20+=20MCP=20get=5Fhealth=5Fsummary=20+=20=EC=B2=98?=
+ =?UTF-8?q?=EB=A6=AC=EB=B0=A9=EC=B9=A8=20=ED=95=9C=20=EB=8B=A8=EB=9D=BD?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../20261231000000_diary_health_samples.sql   | 296 ++++++++++++++++++
+ supabase/tests/diary_health_samples.test.sql  | 134 ++++++++
+ tools/prod/members-privacy.html               |   4 +-
+ workers/mcp/src/health.ts                     | 160 ++++++++++
+ workers/mcp/src/tools.ts                      |  37 +++
+ workers/mcp/test/worker.test.ts               |  50 ++-
+ 6 files changed, 678 insertions(+), 3 deletions(-)
+ create mode 100644 supabase/migrations/20261231000000_diary_health_samples.sql
+ create mode 100644 supabase/tests/diary_health_samples.test.sql
+ create mode 100644 workers/mcp/src/health.ts
+
+diff --git a/supabase/migrations/20261231000000_diary_health_samples.sql b/supabase/migrations/20261231000000_diary_health_samples.sql
+new file mode 100644
+index 0000000..3f924bd
+--- /dev/null
++++ b/supabase/migrations/20261231000000_diary_health_samples.sql
+@@ -0,0 +1,296 @@
++-- 아이폰 건강 앱(HealthKit) 자료 (2026-12-31 작성, 운영 적용은 형 승인 뒤)
++--  · 아이폰 약효일지 앱이 건강 앱에 쌓인 수면·심박·걸음·움직임 자료를 회원 본인 계정으로 올린다.
++--    종류(kind):
++--      sleep           수면 구간. label = in_bed | asleep | awake | core | deep | rem, value = 분
++--      hr              심박(bpm, 측정 하나마다)
++--      hr_rest         안정 시 심박(bpm, 하루 한두 번)
++--      hrv             심박변이 SDNN(ms)
++--      steps           걸음 수(1분 칸 합계, 아이폰·시계 겹침은 건강 앱이 정리한 값)
++--      walk_speed      걷는 속도(m/s, 아이폰이 걸을 때 잰 값)
++--      step_len        보폭(cm)
++--      walk_asym       걸음 비대칭(%)
++--      double_support  두 발 지지 시간 비율(%)
++--      stand           서 있던 시간(분, 시계)
++--      workout         운동 기록. label = 운동 종류(walking, dance …), value = 분
++--  · 켜고 동의한 회원만 올릴 수 있다(diary_health_consent 행이 있어야 함). 기본은 꺼짐. 시계 1분 요약 동의와 따로다.
++--  · 쓰기(올리기·지우기·동의)는 회원 직접 로그인 세션만. AI 전용 계정·OAuth 토큰은 불가.
++--  · 읽기: 회원 본인(직접 로그인), 그리고 회원이 연결한 AI(read 범위) — 시계 요약과 같은 규칙.
++--  · diary_events와 섞지 않는다. 탈퇴(auth.users 삭제) 때 연쇄 삭제된다.
++--  · SECURITY DEFINER 함수 없음. 추가 전용.
++
++set check_function_bodies = off;
++
++-- ─────────────────────────────────────────────────────────────
++-- 1. 테이블
++-- ─────────────────────────────────────────────────────────────
++create table if not exists public.diary_health_consent (
++  user_id         uuid primary key references auth.users (id) on delete cascade,
++  consent_version text not null check (consent_version ~ '^[A-Za-z0-9_.:-]{1,40}$'),
++  consented_at    timestamptz not null default now()
++);
++
++create table if not exists public.diary_health_samples (
++  user_id     uuid not null references auth.users (id) on delete cascade,
++  kind        text not null check (kind in ('sleep','hr','hr_rest','hrv','steps','walk_speed','step_len',
++                                            'walk_asym','double_support','stand','workout')),
++  start_at    timestamptz not null,
++  end_at      timestamptz not null,
++  label       text not null default '' check (label ~ '^[a-z0-9_]{0,30}$'),
++  value       real not null check (value >= 0 and value <= 100000),
++  src         text check (src is null or src in ('watch','phone','other','mix')),
++  uploaded_at timestamptz not null default now(),
++  primary key (user_id, kind, start_at, label),
++  constraint diary_health_samples_span check (end_at >= start_at and end_at - start_at <= interval '2 days'),
++  constraint diary_health_samples_range check (start_at >= timestamptz '2025-01-01 00:00:00+00')
++);
++
++-- ─────────────────────────────────────────────────────────────
++-- 2. 권한·정책
++-- ─────────────────────────────────────────────────────────────
++alter table public.diary_health_consent enable row level security;
++alter table public.diary_health_samples enable row level security;
++revoke all on table public.diary_health_consent, public.diary_health_samples from public, anon, authenticated;
++
++-- 동의: 회원 본인 직접 로그인만 조회·생성·삭제
++grant select, insert (user_id, consent_version), delete on table public.diary_health_consent to authenticated;
++create policy diary_health_consent_owner on public.diary_health_consent
++  for all to authenticated
++  using (user_id = (select auth.uid()) and not public.diary_is_agent())
++  with check (user_id = (select auth.uid()) and not public.diary_is_agent());
++
++grant select, delete on table public.diary_health_samples to authenticated;
++grant insert (user_id, kind, start_at, end_at, label, value, src) on table public.diary_health_samples to authenticated;
++grant update (end_at, value, src, uploaded_at) on table public.diary_health_samples to authenticated;
++
++create policy diary_health_samples_owner_select on public.diary_health_samples
++  for select to authenticated
++  using (user_id = (select auth.uid()) and not public.diary_is_agent());
++create policy diary_health_samples_agent_select on public.diary_health_samples
++  for select to authenticated
++  using (user_id = public.diary_agent_owner('read'));
++create policy diary_health_samples_owner_insert on public.diary_health_samples
++  for insert to authenticated
++  with check (user_id = (select auth.uid()) and not public.diary_is_agent()
++              and exists (select 1 from public.diary_health_consent c where c.user_id = (select auth.uid())));
++create policy diary_health_samples_owner_update on public.diary_health_samples
++  for update to authenticated
++  using (user_id = (select auth.uid()) and not public.diary_is_agent())
++  with check (user_id = (select auth.uid()) and not public.diary_is_agent()
++              and exists (select 1 from public.diary_health_consent c where c.user_id = (select auth.uid())));
++create policy diary_health_samples_owner_delete on public.diary_health_samples
++  for delete to authenticated
++  using (user_id = (select auth.uid()) and not public.diary_is_agent());
++
++-- OAuth 토큰 상한(다른 표와 같은 방식): 에이전트로서의 조회만, 쓰기는 불가
++create policy diary_health_samples_oauth_select_cap on public.diary_health_samples
++  as restrictive for select to authenticated
++  using (not public.diary_via_oauth_client() or public.diary_is_agent());
++create policy diary_health_samples_oauth_write_cap on public.diary_health_samples
++  as restrictive for insert to authenticated
++  with check (not public.diary_via_oauth_client());
++create policy diary_health_samples_oauth_update_cap on public.diary_health_samples
++  as restrictive for update to authenticated
++  using (not public.diary_via_oauth_client());
++create policy diary_health_samples_oauth_delete_cap on public.diary_health_samples
++  as restrictive for delete to authenticated
++  using (not public.diary_via_oauth_client());
++-- 끊긴 AI는 못 읽는다
++create policy diary_health_samples_agent_live_cap on public.diary_health_samples
++  as restrictive for select to authenticated
++  using (not public.diary_is_agent() or public.diary_agent_owner('read') is not null);
++create policy diary_health_consent_oauth_cap on public.diary_health_consent
++  as restrictive for all to authenticated
++  using (not public.diary_via_oauth_client())
++  with check (not public.diary_via_oauth_client());
++
++-- ─────────────────────────────────────────────────────────────
++-- 3. 함수 (모두 SECURITY INVOKER — 호출자 RLS 아래에서 동작)
++-- ─────────────────────────────────────────────────────────────
++-- 종류별 값 범위·라벨 규칙. 맞지 않는 항목은 올리기에서 건너뛴다.
++create or replace function public.diary_health_item_ok(p_kind text, p_value numeric, p_label text, p_span interval)
++returns boolean language sql immutable set search_path = '' as $$
++  select p_value is not null and p_span is not null and p_span >= interval '0' and case p_kind
++    when 'sleep'          then p_label in ('in_bed','asleep','awake','core','deep','rem') and p_value between 0 and 1440 and p_span <= interval '1 day'
++    when 'hr'             then p_label = '' and p_value between 20 and 250 and p_span <= interval '1 hour'
++    when 'hr_rest'        then p_label = '' and p_value between 20 and 200
++    when 'hrv'            then p_label = '' and p_value between 0 and 1000 and p_span <= interval '1 hour'
++    when 'steps'          then p_label = '' and p_value between 0 and 2000 and p_span <= interval '1 hour'
++    when 'walk_speed'     then p_label = '' and p_value between 0 and 5
++    when 'step_len'       then p_label = '' and p_value between 0 and 250
++    when 'walk_asym'      then p_label = '' and p_value between 0 and 100
++    when 'double_support' then p_label = '' and p_value between 0 and 100
++    when 'stand'          then p_label = '' and p_value between 0 and 1440 and p_span <= interval '1 day'
++    when 'workout'        then p_label ~ '^[a-z0-9_]{1,30}$' and p_value between 0 and 1440 and p_span <= interval '1 day'
++    else false end
++$$;
++
++-- 켜기: 동의 기록(이미 있으면 그대로 둔다)
++create or replace function public.health_upload_enable(p_consent_version text)
++returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
++declare v_at timestamptz;
++begin
++  if (select auth.uid()) is null or public.diary_is_agent() then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  if p_consent_version is null or p_consent_version !~ '^[A-Za-z0-9_.:-]{1,40}$' then
++    raise exception 'CONSENT_VERSION_INVALID' using errcode = '22023';
++  end if;
++  insert into public.diary_health_consent (user_id, consent_version)
++  values ((select auth.uid()), p_consent_version)
++  on conflict (user_id) do nothing;
++  select consented_at into v_at from public.diary_health_consent where user_id = (select auth.uid());
++  return jsonb_build_object('enabled', true, 'consented_at', v_at);
++end $$;
++
++-- 끄기: 동의 행을 지운다(더 올라가지 않음). p_delete_data가 true면 올라간 건강 자료도 모두 지운다.
++create or replace function public.health_upload_disable(p_delete_data boolean)
++returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
++declare n int := 0;
++begin
++  if (select auth.uid()) is null or public.diary_is_agent() then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  delete from public.diary_health_consent where user_id = (select auth.uid());
++  if coalesce(p_delete_data, false) then
++    delete from public.diary_health_samples where user_id = (select auth.uid());
++    get diagnostics n = row_count;
++  end if;
++  return jsonb_build_object('enabled', false, 'deleted_samples', n);
++end $$;
++
++-- 올리기: [{k, s(ms), e(ms), v, l?, d?}] 최대 2000개.
++-- 같은 (종류, 시작, 라벨)은 새 값으로 덮는다. 형식·범위가 틀린 항목은 건너뛰고 수를 돌려준다.
++create or replace function public.upload_health_samples(p_items jsonb)
++returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
++declare
++  v_uid uuid := (select auth.uid());
++  v_total int;
++  v_ok int;
++begin
++  if v_uid is null or public.diary_is_agent() then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  if not exists (select 1 from public.diary_health_consent c where c.user_id = v_uid) then
++    raise exception 'HEALTH_UPLOAD_OFF' using errcode = '42501';
++  end if;
++  if p_items is null or jsonb_typeof(p_items) <> 'array' then
++    raise exception 'ITEMS_INVALID' using errcode = '22023';
++  end if;
++  v_total := jsonb_array_length(p_items);
++  if v_total < 1 or v_total > 2000 then
++    raise exception 'ITEMS_COUNT' using errcode = '22023';
++  end if;
++
++  with raw as (
++    select e
++      from jsonb_array_elements(p_items) e
++     where jsonb_typeof(e) = 'object'
++       and jsonb_typeof(e -> 'k') = 'string'
++       and jsonb_typeof(e -> 's') = 'number'
++       and jsonb_typeof(e -> 'e') = 'number'
++       and jsonb_typeof(e -> 'v') = 'number'
++       and (not e ? 'l' or jsonb_typeof(e -> 'l') = 'string')
++       and (not e ? 'd' or (e ->> 'd') in ('watch','phone','other','mix'))
++       and (e ->> 's')::numeric between 1735689600000 and 4102444800000
++       and (e ->> 'e')::numeric between 1735689600000 and 4102444800000
++  ), typed as (
++    select e ->> 'k' as kind,
++           to_timestamp(((e ->> 's')::numeric) / 1000) as start_at,
++           to_timestamp(((e ->> 'e')::numeric) / 1000) as end_at,
++           coalesce(e ->> 'l', '') as label,
++           (e ->> 'v')::numeric as v,
++           e ->> 'd' as src
++      from raw
++  ), good as (
++    -- 같은 요청 안의 같은 (종류, 시작, 라벨)은 마지막 것만
++    select distinct on (kind, start_at, label) *
++      from (select row_number() over () as rn, * from typed) x
++     where length(label) <= 30
++       and public.diary_health_item_ok(kind, v, label, end_at - start_at)
++       and start_at >= timestamptz '2025-01-01 00:00:00+00'
++       and end_at <= now() + interval '10 minutes'
++     order by kind, start_at, label, rn desc
++  ), up as (
++    insert into public.diary_health_samples as h (user_id, kind, start_at, end_at, label, value, src)
++    select v_uid, kind, start_at, end_at, label, round(v, 3)::real, src from good
++    on conflict (user_id, kind, start_at, label) do update
++      set end_at = excluded.end_at, value = excluded.value, src = excluded.src, uploaded_at = now()
++    returning 1
++  )
++  select count(*) into v_ok from up;
++
++  return jsonb_build_object('received', v_total, 'saved', v_ok, 'skipped', v_total - v_ok);
++end $$;
++
++-- 내 상태(앱 설정 화면용): 켜짐 여부, 종류별 줄 수, 가장 최근 시각
++create or replace function public.health_upload_status()
++returns jsonb language sql stable security invoker set search_path = '' as $$
++  select jsonb_build_object(
++    'enabled', exists (select 1 from public.diary_health_consent c where c.user_id = (select auth.uid())),
++    'consent_version', (select c.consent_version from public.diary_health_consent c where c.user_id = (select auth.uid())),
++    'samples', (select count(*) from public.diary_health_samples h where h.user_id = (select auth.uid())),
++    'last_at', (select max(h.end_at) from public.diary_health_samples h where h.user_id = (select auth.uid())),
++    'kinds', coalesce((select jsonb_object_agg(kind, n) from (
++        select h.kind, count(*) as n from public.diary_health_samples h where h.user_id = (select auth.uid()) group by h.kind) k), '{}'::jsonb))
++$$;
++
++-- 읽기(회원 본인 또는 연결된 AI): [p_from, p_to)에 걸친 자료.
++--  · hr은 p_bucket_min 칸 평균(value)·최대(value_max)·측정 수(n), steps·stand는 칸 합계.
++--  · 나머지(수면·운동·안정 심박·HRV·걸음 질)는 원래 구간 그대로(n=1). 수면·운동은 범위에 걸치면 포함.
++--  · p_kinds가 null이면 전부.
++create or replace function public.get_health_samples(p_from timestamptz, p_to timestamptz, p_kinds text[], p_bucket_min int)
++returns table (kind text, start_at timestamptz, end_at timestamptz, label text, value real, value_max real, n int, src text)
++language plpgsql stable security invoker set search_path = '' as $$
++declare v_owner uuid; v_sec int;
++begin
++  if p_bucket_min is null or not (p_bucket_min = any (array[1,5,10,15,30,60])) then
++    raise exception 'BUCKET_INVALID' using errcode = '22023';
++  end if;
++  if p_from is null or p_to is null or p_to <= p_from or p_to - p_from > interval '8 days' then
++    raise exception 'RANGE_INVALID' using errcode = '22023';
++  end if;
++  if p_bucket_min = 1 and p_to - p_from > interval '1 day' then
++    raise exception 'RANGE_TOO_LONG_FOR_1MIN' using errcode = '22023';
++  end if;
++  v_owner := case when public.diary_is_agent() then public.diary_agent_owner('read') else (select auth.uid()) end;
++  if v_owner is null then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  v_sec := p_bucket_min * 60;
++  return query
++    -- 칸으로 묶는 것
++    select b.kind, to_timestamp(b.bk), to_timestamp(b.bk + v_sec), ''::text,
++           case when b.kind = 'hr' then round(avg(b.value)::numeric, 1)::real else round(sum(b.value)::numeric, 1)::real end,
++           case when b.kind = 'hr' then max(b.value) end,
++           count(*)::int,
++           case when count(distinct b.src) = 1 then min(b.src) else 'mix' end
++      from (select h.kind, floor(extract(epoch from h.start_at) / v_sec) * v_sec as bk, h.value, h.src
++              from public.diary_health_samples h
++             where h.user_id = v_owner and h.kind in ('hr','steps','stand')
++               and (p_kinds is null or h.kind = any (p_kinds))
++               and h.start_at >= p_from and h.start_at < p_to) b
++     group by b.kind, b.bk
++    union all
++    -- 원래 구간 그대로
++    select h.kind, h.start_at, h.end_at, h.label, h.value, null::real, 1, h.src
++      from public.diary_health_samples h
++     where h.user_id = v_owner and h.kind not in ('hr','steps','stand')
++       and (p_kinds is null or h.kind = any (p_kinds))
++       and h.start_at < p_to and h.end_at > p_from - interval '1 second'
++       and h.start_at >= p_from - interval '1 day'
++    order by 1, 2, 4;
++end $$;
++
++-- 함수 실행 권한: authenticated에만 (diary_health_item_ok는 내부용이라 누구도 직접 부를 필요 없음)
++do $$
++declare f record;
++begin
++  for f in
++    select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
++     where n.nspname = 'public' and p.proname in
++       ('health_upload_enable','health_upload_disable','upload_health_samples','health_upload_status','get_health_samples','diary_health_item_ok')
++  loop
++    execute format('revoke all on function %s from public, anon', f.sig);
++    execute format('grant execute on function %s to authenticated', f.sig);
++  end loop;
++end $$;
+diff --git a/supabase/tests/diary_health_samples.test.sql b/supabase/tests/diary_health_samples.test.sql
+new file mode 100644
+index 0000000..fbf5429
+--- /dev/null
++++ b/supabase/tests/diary_health_samples.test.sql
+@@ -0,0 +1,134 @@
++-- pgTAP: 건강 앱 자료 표(diary_health_samples) — 켠 회원만 올림, 본인·연결된 AI만 읽음. 가상 계정만, 롤백.
++begin;
++create extension if not exists pgtap with schema extensions;
++set search_path = public, extensions;
++select plan(39);
++
++insert into auth.users (id, email, aud, role) values
++  ('00000000-0000-4000-8000-00000000050a', 'h-owner@example.test', 'authenticated', 'authenticated'),
++  ('00000000-0000-4000-8000-00000000050b', 'h-other@example.test', 'authenticated', 'authenticated'),
++  ('00000000-0000-4000-8000-0000000005aa', 'h-agentacct@example.test', 'authenticated', 'authenticated');
++insert into public.diary_agent_links (agent_id, owner_id, expires_at) values
++  ('00000000-0000-4000-8000-0000000005aa', '00000000-0000-4000-8000-00000000050a', now() + interval '1 day');
++insert into public.diary_client_links (owner_id, client_id, label) values
++  ('00000000-0000-4000-8000-00000000050a', 'client-claude-h', 'Claude');
++
++create function pg_temp.act(p uuid, p_client text) returns void language plpgsql as $$
++begin
++  perform set_config('role', 'authenticated', true);
++  perform set_config('request.jwt.claims', (case when p_client is null
++    then json_build_object('sub', p, 'role', 'authenticated')
++    else json_build_object('sub', p, 'role', 'authenticated', 'client_id', p_client) end)::text, true);
++end $$;
++create function pg_temp.adm() returns void language plpgsql as $$
++begin perform set_config('role', 'postgres', true); perform set_config('request.jwt.claims', '', true); end $$;
++-- 지금보다 h시간 전(+분), 분 단위 ms
++create function pg_temp.ms(h int, plus_min int default 0) returns numeric language sql as $$
++  select (floor(extract(epoch from now() - make_interval(hours => h)) / 60) * 60 + plus_min * 60) * 1000 $$;
++
++-- 구조
++select has_table('public', 'diary_health_samples', '표 있음');
++select ok((select bool_and(relrowsecurity) from pg_class where oid in
++  ('public.diary_health_samples'::regclass, 'public.diary_health_consent'::regclass)), 'RLS 켜짐');
++select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
++            where n.nspname = 'public' and p.prosecdef
++              and p.proname in ('health_upload_enable','health_upload_disable','upload_health_samples','health_upload_status','get_health_samples','diary_health_item_ok')),
++  0, '새 함수에 SECURITY DEFINER 없음');
++select ok(not has_function_privilege('anon', 'public.upload_health_samples(jsonb)', 'execute'), 'anon은 올리기 불가');
++select ok(not has_function_privilege('anon', 'public.get_health_samples(timestamptz,timestamptz,text[],integer)', 'execute'), 'anon은 읽기 불가');
++
++-- 켜기 전: 막힘
++select pg_temp.act('00000000-0000-4000-8000-00000000050a', null);
++select is((select (public.health_upload_status() ->> 'enabled')::boolean), false, '처음엔 꺼짐');
++select throws_ok(format($$ select public.upload_health_samples('[{"k":"hr","s":%s,"e":%s,"v":70}]') $$, pg_temp.ms(2), pg_temp.ms(2)),
++  '42501', 'HEALTH_UPLOAD_OFF', '켜기 전 올리기 불가');
++select throws_ok(format($$ insert into public.diary_health_samples(user_id, kind, start_at, end_at, value) values ('00000000-0000-4000-8000-00000000050a', 'hr', to_timestamp(%s/1000), to_timestamp(%s/1000), 70) $$, pg_temp.ms(2), pg_temp.ms(2)),
++  '42501', null, '켜기 전 표에 직접 넣기도 불가');
++-- 시계 요약 동의만으로는 안 됨
++select lives_ok($$ select public.watch_upload_enable('watch-2026-12-25') $$, '시계 요약만 켬');
++select throws_ok(format($$ select public.upload_health_samples('[{"k":"hr","s":%s,"e":%s,"v":70}]') $$, pg_temp.ms(2), pg_temp.ms(2)),
++  '42501', 'HEALTH_UPLOAD_OFF', '시계 요약 동의로는 건강 자료를 못 올림');
++
++-- AI 전용 계정·OAuth 토큰은 켤 수 없음
++select pg_temp.act('00000000-0000-4000-8000-0000000005aa', null);
++select throws_ok($$ select public.health_upload_enable('health-2026-12-31') $$, '42501', null, 'AI 전용 계정은 켜기 불가');
++select pg_temp.act('00000000-0000-4000-8000-00000000050a', 'client-claude-h');
++select throws_ok($$ select public.health_upload_enable('health-2026-12-31') $$, '42501', null, 'OAuth 토큰은 켜기 불가');
++
++-- 회원 직접 세션: 켜고 올림
++select pg_temp.act('00000000-0000-4000-8000-00000000050a', null);
++select is((public.health_upload_enable('health-2026-12-31') ->> 'enabled')::boolean, true, '켜기');
++select is((public.health_upload_status() ->> 'consent_version'), 'health-2026-12-31', '동의 판 기록');
++select is(public.upload_health_samples(format('[
++   {"k":"sleep","s":%1$s,"e":%2$s,"v":90,"l":"deep","d":"watch"},
++   {"k":"sleep","s":%1$s,"e":%2$s,"v":90,"l":"in_bed","d":"phone"},
++   {"k":"hr","s":%3$s,"e":%3$s,"v":72,"d":"watch"},
++   {"k":"hr","s":%4$s,"e":%4$s,"v":110,"d":"watch"},
++   {"k":"steps","s":%3$s,"e":%4$s,"v":85,"d":"mix"},
++   {"k":"workout","s":%3$s,"e":%5$s,"v":30,"l":"dance","d":"watch"},
++   {"k":"walk_speed","s":%3$s,"e":%5$s,"v":0.9,"d":"phone"},
++   {"k":"sleep","s":%1$s,"e":%2$s,"v":90,"l":"nap"},
++   {"k":"hr","s":%3$s,"e":%3$s,"v":400},
++   {"k":"steps","s":%3$s,"e":%4$s,"v":5,"l":"x"},
++   {"k":"hr","s":%4$s,"e":%3$s,"v":80},
++   {"k":"bogus","s":%3$s,"e":%3$s,"v":1},
++   {"k":"hr","s":%3$s,"e":%3$s,"v":70,"d":"pc"},
++   {"k":"hr","s":"x","e":%3$s,"v":70}]',
++   pg_temp.ms(8), pg_temp.ms(8, 90), pg_temp.ms(2), pg_temp.ms(2, 1), pg_temp.ms(2, 30))::jsonb),
++  '{"received":14,"saved":7,"skipped":7}'::jsonb, '올리기: 정상 7, 라벨·범위·끝<시작·종류·출처·형식 틀린 7개는 건너뜀');
++select is((select count(*)::int from public.diary_health_samples), 7, '본인 7줄');
++select is((select count(*)::int from public.diary_health_samples where kind = 'sleep'), 2, '같은 시각 다른 라벨 수면은 둘 다 남음');
++-- 같은 (종류, 시작, 라벨)은 덮어씀
++select is(public.upload_health_samples(format('[{"k":"hr","s":%s,"e":%s,"v":75,"d":"watch"}]', pg_temp.ms(2), pg_temp.ms(2))::jsonb)->>'saved', '1', '다시 올림');
++select is((select count(*)::int from public.diary_health_samples), 7, '덮어써서 여전히 7줄');
++select is((select value from public.diary_health_samples where kind = 'hr' order by start_at limit 1), 75::real, '새 값으로 바뀜');
++-- 미래 시각·너무 많은 항목·남의 이름
++select is(public.upload_health_samples(format('[{"k":"hr","s":%s,"e":%s,"v":70}]', pg_temp.ms(-2), pg_temp.ms(-2))::jsonb)->>'saved', '0', '2시간 뒤 시각은 건너뜀');
++select throws_ok($$ select public.upload_health_samples((select jsonb_agg(jsonb_build_object('k','hr','s', 1767225600000 + g * 60000, 'e', 1767225600000 + g * 60000, 'v', 70)) from generate_series(1, 2001) g)) $$,
++  '22023', 'ITEMS_COUNT', '2000개 넘으면 거절');
++select throws_ok(format($$ insert into public.diary_health_samples(user_id, kind, start_at, end_at, value) values ('00000000-0000-4000-8000-00000000050b', 'hr', to_timestamp(%s/1000), to_timestamp(%s/1000), 70) $$, pg_temp.ms(3), pg_temp.ms(3)),
++  '42501', null, '남의 이름으로 넣기 불가');
++select is((public.health_upload_status() -> 'kinds' ->> 'hr')::int, 2, '상태: 종류별 줄 수');
++
++-- 읽기: hr 칸 평균·최대, steps 합, 수면·운동은 구간 그대로
++select is((select value from public.get_health_samples(now() - interval '1 day', now(), array['hr'], 60) limit 1) between 75 and 110, true, 'hr 60분 칸 평균');
++select is((select sum(n)::int from public.get_health_samples(now() - interval '1 day', now(), array['hr'], 60)), 2, 'hr 칸의 측정 수 합 2');
++select is((select max(value_max) from public.get_health_samples(now() - interval '1 day', now(), array['hr'], 60)), 110::real, 'hr 칸 최대');
++select is((select count(*)::int from public.get_health_samples(now() - interval '1 day', now(), null, 5) where kind in ('sleep','workout','walk_speed')), 4, '수면 2·운동 1·걷는 속도 1은 그대로');
++
++-- 다른 회원은 못 봄
++select pg_temp.act('00000000-0000-4000-8000-00000000050b', null);
++select is((select count(*)::int from public.diary_health_samples), 0, '다른 회원: 0줄');
++select is((select count(*)::int from public.get_health_samples(now() - interval '1 day', now(), null, 5)), 0, '다른 회원: 읽기도 자기 것만(0)');
++
++-- 연결된 AI(OAuth 토큰): 읽기만
++select pg_temp.act('00000000-0000-4000-8000-00000000050a', 'client-claude-h');
++select is((select count(*)::int from public.diary_health_samples), 7, 'AI(client): 7줄 읽음');
++select throws_ok(format($$ select public.upload_health_samples('[{"k":"hr","s":%s,"e":%s,"v":70}]') $$, pg_temp.ms(4), pg_temp.ms(4)), '42501', null, 'AI는 올리기 불가');
++delete from public.diary_health_samples;
++select pg_temp.adm();
++select is((select count(*)::int from public.diary_health_samples), 7, 'AI가 지워도 0줄 지워짐(그대로 7줄)');
++-- AI 전용 계정(예전 방식)
++select pg_temp.act('00000000-0000-4000-8000-0000000005aa', null);
++select is((select count(*)::int from public.get_health_samples(now() - interval '1 day', now(), array['sleep'], 5)), 2, 'AI 전용 계정: 주인 수면 읽음');
++-- 연결 끊긴 AI
++select pg_temp.adm();
++update public.diary_client_links set revoked_at = now() where client_id = 'client-claude-h';
++select pg_temp.act('00000000-0000-4000-8000-00000000050a', 'client-claude-h');
++select is((select count(*)::int from public.diary_health_samples), 0, '끊긴 AI: 0줄');
++select throws_ok($$ select * from public.get_health_samples(now() - interval '1 day', now(), null, 5) $$, '42501', null, '끊긴 AI: 읽기 불가');
++
++-- 끄기
++select pg_temp.act('00000000-0000-4000-8000-00000000050a', null);
++select throws_ok($$ select * from public.get_health_samples(now() - interval '9 days', now(), null, 5) $$, '22023', 'RANGE_INVALID', '8일 넘는 범위 거절');
++select is((public.health_upload_disable(true) ->> 'deleted_samples')::int, 7, '끄며 지우기: 7줄 삭제');
++
++-- 탈퇴(계정 삭제) 시 연쇄 삭제
++select pg_temp.adm();
++insert into public.diary_health_consent (user_id, consent_version) values ('00000000-0000-4000-8000-00000000050b', 'health-2026-12-31');
++insert into public.diary_health_samples (user_id, kind, start_at, end_at, value) values ('00000000-0000-4000-8000-00000000050b', 'hr', now() - interval '1 hour', now() - interval '1 hour', 70);
++delete from auth.users where id = '00000000-0000-4000-8000-00000000050b';
++select is((select count(*)::int from public.diary_health_samples where user_id = '00000000-0000-4000-8000-00000000050b'), 0, '계정 삭제 시 건강 자료도 삭제');
++
++select * from finish();
++rollback;
+diff --git a/tools/prod/members-privacy.html b/tools/prod/members-privacy.html
+index 12ae174..a60cfc0 100644
+--- a/tools/prod/members-privacy.html
++++ b/tools/prod/members-privacy.html
+@@ -14,12 +14,13 @@ li{margin:6px 0} table{border-collapse:collapse;width:100%} td,th{border:1px sol
+ <body>
+ <!-- 원문: Claude 문서 "약효일지 회원판 동의서·개인정보 안내" rev 23 (근거 이탤릭 문단은 뺌). 회원판 묶음(build-members.mjs)이 privacy.html로 복사한다. -->
+ <h1>약효일지 회원판 개인정보 처리방침</h1>
+-<p>시행일: 2026년 12월 12일 · 개정: 2026년 12월 25일(애플워치 요약 [선택] 항목 추가)</p>
++<p>시행일: 2026년 12월 12일 · 개정: 2026년 12월 25일(애플워치 요약 [선택] 항목 추가), 2026년 12월 31일(건강 앱 자료 [선택] 항목 추가)</p>
+ <p>회원판은 초대받은 분만 쓰는 클라우드 기능입니다. 이 기기에만 저장하는 기존 약효일지 앱의 처리방침과 따로 둡니다.</p>
+ 
+ <h2>1. 처리하는 정보</h2>
+ <p>이메일, 암호화된 비밀번호, 접속 기록, 회원이 올리거나 회원이 허용한 AI가 남긴 복약·상태·생활 기록, 연결한 AI 목록. 메모·약 목록·알림·설정은 서버로 보내지 않습니다.</p>
+ <p>[선택] 아이폰 약효일지 앱에서 회원이 따로 동의하고 켠 경우에만: 애플워치가 만든 1분 요약(움직임 양, 떨림 비율·세기 추정치, 애플 떨림 API를 쓰는 경우 이상운동증 비율, 각 분의 시각). 시계의 원자료는 보내지 않습니다. 기본은 꺼져 있습니다.</p>
++<p>[선택] 아이폰 약효일지 앱에서 회원이 따로 동의하고 켠 경우에만: 아이폰 건강 앱에 쌓인 자료 중 회원이 건강 앱 화면에서 읽기를 허락한 것 — 수면(잠든·깬 시각, 수면 단계), 심박(측정값, 안정 시 심박, 심박변이), 걸음(걸음 수, 걷는 속도, 보폭, 걸음 비대칭, 두 발 지지 비율), 서 있던 시간, 운동 기록(종류·시작·끝·시간)과 각 자료의 시각·측정 기기 종류(시계·아이폰). 목적은 회원 본인의 복약·상태 기록과 시각을 겹쳐 보는 것과 회원이 연결한 AI의 조회입니다. 건강 앱의 다른 자료(체중, 혈압, 약, 생리 주기 등)는 읽지도 보내지도 않습니다. 기본은 꺼져 있고, 시계 요약 동의와 따로 받습니다.</p>
+ 
+ <h2>2. 목적</h2>
+ <p>기록 보관과 조회, 회원이 연결한 AI의 조회와 기록 요청, 로그인과 문의 응대.</p>
+@@ -40,6 +41,7 @@ li{margin:6px 0} table{border-collapse:collapse;width:100%} td,th{border:1px sol
+ <li><b>바로 기록 끄기:</b> ④에서 그 AI의 바로 기록 스위치를 끄면, 다음 요청부터는 앱에서 승인해야 확정됩니다. 처음 연결할 때는 꺼져 있습니다.</li>
+ <li><b>잘못 들어간 기록 취소:</b> ⑥ 바로 기록된 것에서 24시간 안에 취소합니다.</li>
+ <li><b>애플워치 요약 끄기·지우기:</b> 아이폰 앱 설정 → Apple Watch에서 '끄기'를 누르면 더 올라가지 않고, '끄고 서버 자료 지우기'를 누르면 서버에 올라간 시계 요약이 바로 모두 지워집니다. 탈퇴해도 함께 지워집니다.</li>
++<li><b>건강 앱 자료 끄기·지우기:</b> 아이폰 앱 설정 → '회원판 · 건강 앱 자료'에서 '끄기'를 누르면 더 올라가지 않고, '끄고 서버 자료 지우기'를 누르면 서버에 올라간 건강 앱 자료가 바로 모두 지워집니다. 아이폰 설정 → 건강 → 데이터 접근 및 기기 → 약효일지에서 읽기 허락을 거둘 수도 있습니다. 탈퇴해도 함께 지워집니다.</li>
+ <li><b>내 기록 내려받기:</b> ⑦ 내려받기를 누르면 서버의 기록·요청·AI 연결 목록이 파일 하나로 저장됩니다.</li>
+ <li><b>탈퇴:</b> ⑦ 탈퇴 → 비밀번호 입력 → '탈퇴' 두 글자 입력. 서버의 내 기록·요청·AI 연결·AI 전용 계정·로그인 계정이 바로 지워지고 되돌릴 수 없습니다. 이 기기에 저장된 기록은 그대로 남습니다.</li>
+ </ul>
+diff --git a/workers/mcp/src/health.ts b/workers/mcp/src/health.ts
+new file mode 100644
+index 0000000..205ce71
+--- /dev/null
++++ b/workers/mcp/src/health.ts
+@@ -0,0 +1,160 @@
++// 건강 앱(HealthKit) 자료 요약 — get_health_summary 도구가 쓰는 순수 함수(네트워크 없음).
++// 서버 함수 public.get_health_samples가 돌려준 줄을 서울 날짜별로 묶는다.
++// 관측값을 정리할 뿐 약효·용량을 판단하지 않는다.
++import { TZ_OFFSET_MIN } from "./schema.js";
++import { DAY_MS, toSeoulIso } from "./time.js";
++
++export const HEALTH_KINDS = ["sleep", "hr", "hr_rest", "hrv", "steps", "walk_speed", "step_len", "walk_asym",
++  "double_support", "stand", "workout"] as const;
++export type HealthKind = typeof HEALTH_KINDS[number];
++export const GAIT_KINDS = ["walk_speed", "step_len", "walk_asym", "double_support"] as const;
++
++export interface HealthRow {
++  kind: string; start_at: string; end_at: string; label: string;
++  value: number; value_max: number | null; n: number; src: string | null;
++}
++
++const STAGES = ["deep", "core", "rem", "asleep", "awake", "in_bed"] as const;
++const NIGHT_GAP_MS = 3 * 3600_000;
++
++const seoulDate = (ms: number) => new Date(ms + TZ_OFFSET_MIN * 60_000).toISOString().slice(0, 10);
++const r1 = (x: number) => Math.round(x * 10) / 10;
++const r2 = (x: number) => Math.round(x * 100) / 100;
++const mean = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
++
++interface Seg { s: number; e: number; label: string; src: string | null }
++
++/** 수면 구간을 밤 단위로 묶는다(3시간 넘게 비면 다른 밤). 시계 단계 자료가 있으면 그 밤은 시계 단계만 센다. */
++export function sleepNights(segs: Seg[]) {
++  const sorted = [...segs].sort((a, b) => a.s - b.s);
++  const groups: Seg[][] = [];
++  let lastEnd = -Infinity;
++  for (const g of sorted) {
++    if (!groups.length || g.s - lastEnd > NIGHT_GAP_MS) groups.push([]);
++    groups[groups.length - 1].push(g);
++    lastEnd = Math.max(lastEnd, g.e);
++  }
++  return groups.map((night) => {
++    const staged = night.filter((g) => g.label === "deep" || g.label === "core" || g.label === "rem");
++    const useWatch = staged.some((g) => g.src === "watch");
++    const counted = night.filter((g) => g.label === "in_bed" || !useWatch || g.src === "watch");
++    const min: Record<string, number> = {};
++    for (const st of STAGES) min[st] = 0;
++    for (const g of counted) min[g.label] = (min[g.label] ?? 0) + (g.e - g.s) / 60_000;
++    const asleepParts = staged.length ? min.deep + min.core + min.rem : min.asleep;
++    const sleepish = counted.filter((g) => g.label !== "in_bed" && g.label !== "awake");
++    const start = Math.min(...(sleepish.length ? sleepish : night).map((g) => g.s));
++    const end = Math.max(...(sleepish.length ? sleepish : night).map((g) => g.e));
++    const srcs = [...new Set(counted.map((g) => g.src ?? "other"))].sort();
++    return {
++      date: seoulDate(end), start: toSeoulIso(start), end: toSeoulIso(end), endMs: end,
++      asleep_min: Math.round(asleepParts),
++      deep_min: Math.round(min.deep), core_min: Math.round(min.core), rem_min: Math.round(min.rem),
++      awake_min: Math.round(min.awake), in_bed_min: Math.round(min.in_bed),
++      stages: staged.length > 0, sources: srcs,
++    };
++  });
++}
++
++export function summarizeHealth(rows: HealthRow[], from: number, to: number, wanted: readonly string[]) {
++  const want = new Set(wanted);
++  const t = (s: string) => Date.parse(s);
++  const days = new Map<string, {
++    steps: number; stand: number; hrSum: number; hrN: number; hrMax: number | null; hrRest: number[]; hrv: number[];
++    gait: Record<string, number[]>; workout_min: number; touched: boolean; hasSteps: boolean; hasStand: boolean;
++  }>();
++  const day = (ms: number) => {
++    const k = seoulDate(ms);
++    let d = days.get(k);
++    if (!d) { d = { steps: 0, stand: 0, hrSum: 0, hrN: 0, hrMax: null, hrRest: [], hrv: [], gait: {}, workout_min: 0, touched: false, hasSteps: false, hasStand: false }; days.set(k, d); }
++    d.touched = true;
++    return d;
++  };
++  const inRange = (ms: number) => ms >= from && ms < to;
++
++  const hr: unknown[] = [], steps: unknown[] = [], stand: unknown[] = [], hrRest: unknown[] = [], hrv: unknown[] = [];
++  const gait: unknown[] = [], workouts: unknown[] = [];
++  const sleepSegs: Seg[] = [];
++
++  for (const r of rows) {
++    const s = t(r.start_at), e = t(r.end_at);
++    if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
++    switch (r.kind) {
++      case "hr": {
++        if (!inRange(s)) break;
++        hr.push({ at: toSeoulIso(s), avg: r1(r.value), max: r.value_max ?? undefined, n: r.n });
++        const d = day(s); d.hrSum += r.value * r.n; d.hrN += r.n;
++        if (r.value_max != null) d.hrMax = Math.max(d.hrMax ?? 0, r.value_max);
++        break;
++      }
++      case "steps":
++        if (!inRange(s)) break;
++        steps.push({ at: toSeoulIso(s), v: Math.round(r.value) }); { const d = day(s); d.steps += r.value; d.hasSteps = true; } break;
++      case "stand":
++        if (!inRange(s)) break;
++        stand.push({ at: toSeoulIso(s), min: r1(r.value) }); { const d = day(s); d.stand += r.value; d.hasStand = true; } break;
++      case "hr_rest":
++        if (!inRange(s)) break;
++        hrRest.push({ at: toSeoulIso(s), v: Math.round(r.value), src: r.src ?? undefined }); day(s).hrRest.push(r.value); break;
++      case "hrv":
++        if (!inRange(s)) break;
++        hrv.push({ at: toSeoulIso(s), v: Math.round(r.value), src: r.src ?? undefined }); day(s).hrv.push(r.value); break;
++      case "walk_speed": case "step_len": case "walk_asym": case "double_support": {
++        if (!inRange(s)) break;
++        gait.push({ at: toSeoulIso(s), kind: r.kind, v: r2(r.value) });
++        const g = day(s).gait; (g[r.kind] ??= []).push(r.value);
++        break;
++      }
++      case "workout":
++        if (!inRange(s)) break;
++        workouts.push({ start: toSeoulIso(s), end: toSeoulIso(e), type: r.label, min: Math.round(r.value), src: r.src ?? undefined });
++        day(s).workout_min += r.value;
++        break;
++      case "sleep":
++        sleepSegs.push({ s, e, label: r.label, src: r.src });
++        break;
++    }
++  }
++
++  const nights = sleepNights(sleepSegs).filter((n) => inRange(n.endMs)).map(({ endMs: _e, ...n }) => n);
++  const segments = sleepSegs.filter((g) => g.e > from && g.s < to).sort((a, b) => a.s - b.s)
++    .map((g) => ({ start: toSeoulIso(g.s), end: toSeoulIso(g.e), stage: g.label, src: g.src ?? undefined }));
++  for (const n of nights) day(Date.parse(n.end));
++
++  const daily = [...days.entries()].filter(([, d]) => d.touched).sort(([a], [b]) => (a < b ? -1 : 1)).map(([date, d]) => {
++    const night = nights.find((n) => n.date === date);
++    const o: Record<string, unknown> = { date };
++    if (want.has("sleep") && night) o.sleep_min = night.asleep_min;
++    if (want.has("steps") && d.hasSteps) o.steps = Math.round(d.steps);
++    if (want.has("stand") && d.hasStand) o.stand_min = Math.round(d.stand);
++    if (want.has("hr") && d.hrN) { o.hr_mean = r1(d.hrSum / d.hrN); if (d.hrMax != null) o.hr_max = d.hrMax; }
++    if (want.has("hr_rest") && d.hrRest.length) o.hr_rest = Math.round(d.hrRest[d.hrRest.length - 1]);
++    if (want.has("hrv") && d.hrv.length) o.hrv_mean = Math.round(mean(d.hrv)!);
++    for (const k of GAIT_KINDS) if (want.has(k) && d.gait[k]?.length) o[`${k}_mean`] = r2(mean(d.gait[k])!);
++    if (want.has("workout") && d.workout_min) o.workout_min = Math.round(d.workout_min);
++    return o;
++  });
++
++  const out: Record<string, unknown> = { daily };
++  if (want.has("sleep")) { out.sleep_nights = nights; out.sleep_segments = segments; }
++  if (want.has("hr")) out.hr = hr;
++  if (want.has("hr_rest")) out.hr_rest = hrRest;
++  if (want.has("hrv")) out.hrv = hrv;
++  if (want.has("steps")) out.steps = steps;
++  if (want.has("stand")) out.stand = stand;
++  if (GAIT_KINDS.some((k) => want.has(k))) out.gait = gait;
++  if (want.has("workout")) out.workouts = workouts;
++  out.count = rows.length;
++  return out;
++}
++
++export const HEALTH_NOTES = [
++  "건강 앱 자료를 사용자가 켜서 올린 것입니다. 수면 단계·심박·HRV는 애플워치 측정, 걷는 속도·보폭·비대칭·두 발 지지는 아이폰이 걸을 때 잰 값이 대부분입니다.",
++  "hr·steps·stand는 칸으로 묶은 값입니다(hr은 평균 avg·최대 max·측정 수 n, steps·stand는 합). 자료가 없는 칸은 빠집니다 — 빈칸을 0으로 읽지 마세요(시계를 벗었을 수 있음).",
++  "수면 밤(sleep_nights)은 깬 날짜(date)에 붙습니다. stages=true면 시계 단계(deep·core·rem) 합이 asleep_min입니다.",
++  "운동 기록(workouts)은 시계가 자동 감지한 것도 섞입니다. 이상운동증 움직임이 운동(예: dance)으로 잡힐 수 있습니다.",
++  "관측값일 뿐 약효·용량을 판단하지 않습니다. 약·용량 변경을 권하지 마세요.",
++];
++
++export function defaultHealthBucket(days: number) { return days === 1 ? 15 : 60; }
++export { DAY_MS };
+diff --git a/workers/mcp/src/tools.ts b/workers/mcp/src/tools.ts
+index 44025c0..f5dc690 100644
+--- a/workers/mcp/src/tools.ts
++++ b/workers/mcp/src/tools.ts
+@@ -12,6 +12,7 @@ import {
+ import { DAY_MS, parseRfc3339, seoulDayStart, toSeoulIso } from "./time.js";
+ import { dataApi, DataApiError, type DataApiEnv } from "./supabase.js";
+ import { weeklySummary, type AnalysisEvent } from "./analysis.js";
++import { defaultHealthBucket, HEALTH_KINDS, HEALTH_NOTES, summarizeHealth, type HealthRow } from "./health.js";
+ import { MAX_QUESTIONS, MIN_SPACING_MIN, QUESTION_FOLLOW_UP, QUESTION_TEXT, QUIET_END_MIN, QUIET_START_MIN, planQuestions, type PlanMed, type PlanState } from "./checkin.js";
+ 
+ export interface ToolContext { env: DataApiEnv; token: string; ownerId: string; scopes: string[]; fetchImpl?: typeof fetch; now?: () => number }
+@@ -347,5 +348,41 @@ export function buildServer(ctx: ToolContext): McpServer {
+     });
+   });
+ 
++  server.registerTool("get_health_summary", {
++    title: "건강 앱 수면·심박·걸음·움직임 조회",
++    description: "사용자가 아이폰 약효일지 앱에서 켜서 올린 건강 앱(HealthKit) 자료를 서울 기준 날짜 범위로 돌려줍니다(읽기 전용). " +
++      "수면(밤별 잠든·깬 시각, 깊은잠 deep·코어 core·렘 rem·깸 awake 분, 구간 목록), 심박 hr(칸 평균·최대), 안정 시 심박 hr_rest, 심박변이 hrv(SDNN ms), " +
++      "걸음 steps(칸 합), 걷는 속도 walk_speed(m/s)·보폭 step_len(cm)·걸음 비대칭 walk_asym(%)·두 발 지지 double_support(%), 서 있던 시간 stand(분), 운동 기록 workouts가 있습니다. " +
++      "복약·상태 기록(get_daily_log)·시계 떨림 요약(get_watch_summary)과 시각을 겹쳐 볼 때 쓰세요. kinds로 필요한 종류만 고를 수 있습니다. " +
++      "관측값일 뿐 약효·용량을 판단하지 않습니다. 약·용량 변경을 권하지 마세요. 자료가 없으면 사용자가 올리기를 켜지 않았거나 앱을 아직 열지 않은 것입니다.",
++    inputSchema: z.strictObject({
++      date: dateStr.describe("시작 날짜 YYYY-MM-DD (Asia/Seoul)"),
++      days: z.number().int().min(1).max(7).optional().describe("며칠치(기본 1, 최대 7)"),
++      bucket_min: z.union([z.literal(1), z.literal(5), z.literal(10), z.literal(15), z.literal(30), z.literal(60)]).optional()
++        .describe("hr·steps·stand 묶음 칸(분). 기본: 하루면 15, 여러 날이면 60. 1분 칸은 하루만"),
++      kinds: z.array(z.enum(HEALTH_KINDS)).min(1).max(HEALTH_KINDS.length).optional()
++        .describe("필요한 종류만(기본 전부): sleep, hr, hr_rest, hrv, steps, walk_speed, step_len, walk_asym, double_support, stand, workout"),
++    }),
++    annotations: { readOnlyHint: true, openWorldHint: false },
++  }, async (a) => {
++    const need = needScope(ctx, "read"); if (need) return need;
++    const days = a.days ?? 1;
++    const bucket = a.bucket_min ?? defaultHealthBucket(days);
++    if (bucket === 1 && days > 1) return fail("INVALID_INPUT", "1분 칸은 하루만 볼 수 있습니다");
++    if ((days * 1440) / bucket > WATCH_BUCKET_LIMIT) return fail("INVALID_INPUT", `칸이 너무 많습니다(최대 ${WATCH_BUCKET_LIMIT}). bucket_min을 키우거나 days를 줄이세요`);
++    const kinds = a.kinds ? [...new Set(a.kinds)] : [...HEALTH_KINDS];
++    const start = seoulDayStart(a.date)!;
++    const end = start + days * DAY_MS;
++    return guard(async () => {
++      const rows = await dataApi(ctx.env, ctx.token, "POST", "/rpc/get_health_samples",
++        { p_from: new Date(start).toISOString(), p_to: new Date(end).toISOString(), p_kinds: a.kinds ? kinds : null, p_bucket_min: bucket },
++        { fetchImpl: ctx.fetchImpl }) as HealthRow[];
++      const notes = [...HEALTH_NOTES];
++      if (!rows.length) notes.push("이 기간에 올라온 건강 앱 자료가 없습니다. 사용자가 아이폰 앱 설정에서 건강 앱 자료 올리기를 켜지 않았거나, 건강 앱 읽기를 허락하지 않았거나, 앱을 아직 열지 않았을 수 있습니다.");
++      return ok({ from: toSeoulIso(start), to: toSeoulIso(end), timezone: TIMEZONE, bucket_min: bucket, kinds,
++        ...summarizeHealth(rows, start, end, kinds), notes });
++    });
++  });
++
+   return server;
+ }
+diff --git a/workers/mcp/test/worker.test.ts b/workers/mcp/test/worker.test.ts
+index b3f8b7c..5fb03a5 100644
+--- a/workers/mcp/test/worker.test.ts
++++ b/workers/mcp/test/worker.test.ts
+@@ -27,7 +27,7 @@ async function token(o: { sub?: string; iss?: string; aud?: string; role?: strin
+ }
+ 
+ interface Call { path: string; body: unknown }
+-function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean; watch?: unknown[] } = {}) {
++function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict?: boolean; events?: unknown[]; status429?: number; auto?: boolean | string; noAgentFn?: boolean; noPrincipal?: boolean; watch?: unknown[]; health?: unknown[] } = {}) {
+   const calls: Call[] = [];
+   let left429 = opts.status429 ?? 0;
+   const pending = new Map<string, { id: string; hash: string }>();
+@@ -57,6 +57,7 @@ function fakeSupabase(opts: { scopes?: string[]; link?: boolean; pendingConflict
+         ...(isAgentFn ? { event_id: auto ? "11111111-1111-4111-8111-111111111111" : null, auto, auto_reason: auto ? null : (typeof opts.auto === "string" ? opts.auto : "AUTO_OFF") } : {}) }]);
+     }
+     if (u.pathname.endsWith("/rpc/get_watch_buckets")) return Response.json(opts.watch ?? []);
++    if (u.pathname.endsWith("/rpc/get_health_samples")) return Response.json(opts.health ?? []);
+     if (u.pathname.endsWith("/diary_events")) return Response.json((opts.events ?? []).map((e) => ({ ...(e as object), state: (e as { payload?: { state?: string } }).payload?.state ?? null })));
+     return new Response("{}", { status: 404 });
+   }) as typeof fetch;
+@@ -130,7 +131,7 @@ describe("MCP 프로토콜", () => {
+   it("tools/list → 7개 도구, 수정·삭제 도구 없음", async () => {
+     const { json } = await post(rpc("tools/list"));
+     const names = json.result.tools.map((t: { name: string }) => t.name).sort();
+-    expect(names).toEqual(["add_life_event", "add_medication", "add_state", "get_checkin_schedule", "get_daily_log", "get_watch_summary", "get_weekly_summary"]);
++    expect(names).toEqual(["add_life_event", "add_medication", "add_state", "get_checkin_schedule", "get_daily_log", "get_health_summary", "get_watch_summary", "get_weekly_summary"]);
+     const plan = json.result.tools.find((t: { name: string }) => t.name === "get_checkin_schedule");
+     expect(plan.annotations.readOnlyHint).toBe(true);
+     const med = json.result.tools.find((t: { name: string }) => t.name === "add_medication");
+@@ -355,3 +356,48 @@ describe("시계 요약 도구", () => {
+     expect(r.data.notes.join(" ")).toContain("올리기를 켜지 않았거나");
+   });
+ });
++
++describe("건강 앱 자료 도구", () => {
++  const health = [
++    // 12/24 밤 ~ 12/25 아침 수면(시계 단계 + 아이폰 침대)
++    { kind: "sleep", start_at: "2026-12-24T14:00:00+00:00", end_at: "2026-12-24T21:30:00+00:00", label: "in_bed", value: 450, value_max: null, n: 1, src: "phone" },
++    { kind: "sleep", start_at: "2026-12-24T14:10:00+00:00", end_at: "2026-12-24T15:10:00+00:00", label: "core", value: 60, value_max: null, n: 1, src: "watch" },
++    { kind: "sleep", start_at: "2026-12-24T15:10:00+00:00", end_at: "2026-12-24T16:00:00+00:00", label: "deep", value: 50, value_max: null, n: 1, src: "watch" },
++    { kind: "sleep", start_at: "2026-12-24T16:00:00+00:00", end_at: "2026-12-24T16:10:00+00:00", label: "awake", value: 10, value_max: null, n: 1, src: "watch" },
++    { kind: "sleep", start_at: "2026-12-24T16:10:00+00:00", end_at: "2026-12-24T17:00:00+00:00", label: "rem", value: 50, value_max: null, n: 1, src: "watch" },
++    { kind: "sleep", start_at: "2026-12-24T14:10:00+00:00", end_at: "2026-12-24T17:00:00+00:00", label: "asleep", value: 170, value_max: null, n: 1, src: "other" },
++    { kind: "hr", start_at: "2026-12-24T22:00:00+00:00", end_at: "2026-12-24T22:15:00+00:00", label: "", value: 70, value_max: 80, n: 3, src: "watch" },
++    { kind: "hr", start_at: "2026-12-24T22:15:00+00:00", end_at: "2026-12-24T22:30:00+00:00", label: "", value: 90, value_max: 120, n: 1, src: "watch" },
++    { kind: "steps", start_at: "2026-12-24T22:00:00+00:00", end_at: "2026-12-24T22:15:00+00:00", label: "", value: 300, value_max: null, n: 15, src: "mix" },
++    { kind: "workout", start_at: "2026-12-25T04:50:00+00:00", end_at: "2026-12-25T05:10:00+00:00", label: "dance", value: 20, value_max: null, n: 1, src: "watch" },
++    { kind: "walk_speed", start_at: "2026-12-24T22:01:00+00:00", end_at: "2026-12-24T22:03:00+00:00", label: "", value: 0.8, value_max: null, n: 1, src: "phone" },
++    { kind: "walk_speed", start_at: "2026-12-24T23:01:00+00:00", end_at: "2026-12-24T23:03:00+00:00", label: "", value: 1.0, value_max: null, n: 1, src: "phone" },
++  ];
++  it("get_health_summary: 서울 하루 범위로 RPC 호출, 밤·날짜별 요약", async () => {
++    const { json, fake } = await post(toolCall("get_health_summary", { date: "2026-12-25" }), { fake: fakeSupabase({ health }) });
++    const r = parseResult(json);
++    const call = fake.calls.find((c) => c.path.includes("get_health_samples"))!;
++    expect(call.body).toEqual({ p_from: "2026-12-24T15:00:00.000Z", p_to: "2026-12-25T15:00:00.000Z", p_kinds: null, p_bucket_min: 15 });
++    expect(r.isError).toBe(false);
++    expect(r.data.sleep_nights).toHaveLength(1);
++    expect(r.data.sleep_nights[0]).toMatchObject({ date: "2026-12-25", start: "2026-12-24T23:10:00+09:00", end: "2026-12-25T02:00:00+09:00",
++      asleep_min: 160, deep_min: 50, core_min: 60, rem_min: 50, awake_min: 10, in_bed_min: 450, stages: true });
++    expect(r.data.hr[0]).toEqual({ at: "2026-12-25T07:00:00+09:00", avg: 70, max: 80, n: 3 });
++    const d = r.data.daily.find((x: { date: string }) => x.date === "2026-12-25");
++    expect(d).toMatchObject({ date: "2026-12-25", sleep_min: 160, steps: 300, hr_mean: 75, hr_max: 120, walk_speed_mean: 0.9, workout_min: 20 });
++    expect(r.data.workouts[0]).toMatchObject({ type: "dance", min: 20 });
++  });
++  it("get_health_summary: 종류 고르기, 여러 날 기본 60분 칸, 1분 칸은 하루만, read 권한 필요", async () => {
++    const { json, fake } = await post(toolCall("get_health_summary", { date: "2026-12-20", days: 7, kinds: ["sleep", "hr"] }), { fake: fakeSupabase({ health: [] }) });
++    const body = fake.calls.find((c) => c.path.includes("get_health_samples"))!.body as { p_bucket_min: number; p_kinds: string[] };
++    expect(body.p_bucket_min).toBe(60);
++    expect(body.p_kinds).toEqual(["sleep", "hr"]);
++    const r = parseResult(json);
++    expect(r.data.steps).toBeUndefined();
++    expect(r.data.notes.join(" ")).toContain("올리기를 켜지 않았거나");
++    expect(parseResult((await post(toolCall("get_health_summary", { date: "2026-12-20", days: 2, bucket_min: 1 }))).json).data.error.code).toBe("INVALID_INPUT");
++    expect((await post(toolCall("get_health_summary", { date: "2026-12-20", kinds: ["blood"] }))).json.result.isError).toBe(true);
++    const f = parseResult((await post(toolCall("get_health_summary", { date: "2026-12-20" }), { fake: fakeSupabase({ scopes: ["request_write"] }) })).json);
++    expect(f.data.error.code).toBe("FORBIDDEN");
++  });
++});
+-- 
+2.43.0
+

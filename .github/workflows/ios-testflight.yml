@@ -7,6 +7,8 @@
 #   IOS_BUNDLE_ID   기본 kr.parkinson.medicationdiary (시계 앱은 뒤에 .watchkitapp)
 #   APPLE_TEAM_ID   없으면 번들 ID 정보에서 알아냄
 # 커밋 메시지에 [build-only]가 있으면 아카이브(컴파일)까지만 하고 테스트플라이트에 올리지 않는다.
+# 테스트플라이트에 올리는 건 claude/project-thread-82lx2w 브랜치뿐. 다른 브랜치(작업 브랜치)는 늘 빌드만 하고,
+# 커밋 메시지에 [export-check]가 있으면 서명한 ipa를 만들어 권한(엔타이틀먼트)만 확인한다(올리지 않음).
 # 서명: 인증서·프로파일 파일 없이, Xcode 자동 서명 + API 키(클라우드 관리 인증서)로 내보낼 때 서명한다.
 name: iOS TestFlight
 
@@ -14,6 +16,7 @@ on:
   push:
     branches:
       - claude/project-thread-82lx2w
+      - claude/project-thread-uxmime
     paths:
       - "ios/**"
       - "www/**"
@@ -56,6 +59,18 @@ jobs:
 
       - uses: actions/checkout@v4
 
+      - name: 이번 실행 방식 정하기 (올리기 / 서명 확인 / 빌드만)
+        id: mode
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          if printf '%s' "$MSG" | grep -q '\[build-only\]'; then MODE=build-only
+          elif printf '%s' "$MSG" | grep -q '\[export-check\]'; then MODE=export-check
+          elif [ "$GITHUB_REF" = "refs/heads/claude/project-thread-82lx2w" ]; then MODE=upload
+          else MODE=build-only; fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "실행 방식: $MODE ($GITHUB_REF)" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: API 키 파일 만들기
         env:
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
@@ -66,6 +81,7 @@ jobs:
       - name: App Store Connect 준비 확인 (번들 ID·앱)
         id: asc
         env:
+          ENSURE_HEALTHKIT: ${{ steps.mode.outputs.mode != 'build-only' && '1' || '' }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_PATH: ${{ runner.temp }}/AuthKey.p8
@@ -112,9 +128,23 @@ jobs:
           echo "시계 앱 포함 확인:"
           ls "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app/Watch/"
 
-      - name: 서명해서 테스트플라이트에 올리기
-        # 커밋 메시지에 [build-only]가 있으면 빌드(컴파일)만 확인하고 올리지 않는다
-        if: ${{ !contains(github.event.head_commit.message, '[build-only]') }}
+      - name: 건강 앱 권한 넣기 (임시 서명)
+        # 서명 없이 만든 아카이브에는 엔타이틀먼트가 안 들어가서, 내보낼 때 건강 앱(HealthKit) 권한이 빠진다.
+        # 안쪽(프레임워크·시계 앱)부터 임시(ad-hoc) 서명하고, 아이폰 앱만 App.entitlements로 서명해 둔다.
+        # 테스트플라이트로 내보낼 때 Xcode가 진짜 인증서로 다시 서명하면서 이 권한을 읽어 간다.
+        run: |
+          set -e
+          APP="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          find "$APP/Frameworks" "$APP/Watch" "$APP/PlugIns" -depth \( -name "*.framework" -o -name "*.dylib" -o -name "*.appex" -o -name "*.app" \) -print0 2>/dev/null \
+            | while IFS= read -r -d '' f; do codesign --force --sign - --timestamp=none "$f"; done
+          codesign --force --sign - --timestamp=none --entitlements ios/App/App/App.entitlements "$APP"
+          echo "아이폰 앱 엔타이틀먼트:"
+          codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -p - || codesign -d --entitlements - "$APP"
+          codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q "com.apple.developer.healthkit" || { echo "::error::건강 앱 권한이 안 들어갔어요"; exit 1; }
+
+      - name: 서명해서 테스트플라이트에 올리기 (서명 확인이면 ipa만 만듦)
+        # 실행 방식이 build-only면 건너뛴다. export-check면 올리지 않고 서명한 ipa만 만들어 권한을 확인한다.
+        if: ${{ steps.mode.outputs.mode != 'build-only' }}
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -126,7 +156,7 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>method</key><string>app-store-connect</string>
-            <key>destination</key><string>upload</string>
+            <key>destination</key><string>${{ steps.mode.outputs.mode == 'upload' && 'upload' || 'export' }}</string>
             <key>signingStyle</key><string>automatic</string>
             <key>teamID</key><string>${{ steps.asc.outputs.team_id }}</string>
             <key>testFlightInternalTestingOnly</key><true/>
@@ -144,7 +174,17 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             2>&1 | tee "$RUNNER_TEMP/export.log"
-          echo "올리기 끝. 빌드 번호 $BUILD_NUMBER — 애플 처리(보통 10~30분) 뒤 테스트플라이트 앱에 보입니다." >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.mode.outputs.mode }}" = "upload" ]; then
+            echo "올리기 끝. 빌드 번호 $BUILD_NUMBER — 애플 처리(보통 10~30분) 뒤 테스트플라이트 앱에 보입니다." >> "$GITHUB_STEP_SUMMARY"
+          else
+            IPA=$(ls "$RUNNER_TEMP"/export/*.ipa | head -1)
+            mkdir -p "$RUNNER_TEMP/ipa" && unzip -q "$IPA" -d "$RUNNER_TEMP/ipa"
+            echo "서명된 ipa의 아이폰 앱 엔타이틀먼트:"
+            codesign -d --entitlements - --xml "$RUNNER_TEMP"/ipa/Payload/*.app 2>/dev/null | plutil -p -
+            codesign -d --entitlements - --xml "$RUNNER_TEMP"/ipa/Payload/*.app 2>/dev/null | grep -q "com.apple.developer.healthkit" \
+              && echo "서명 확인: 건강 앱 권한 들어감(올리지 않음)" >> "$GITHUB_STEP_SUMMARY" \
+              || { echo "::error::서명된 앱에 건강 앱 권한이 없어요"; exit 1; }
+          fi
 
       - name: 실패하면 로그 남기기
         if: failure()
