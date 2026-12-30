@@ -40,7 +40,7 @@
 - pgTAP 새 `diary_health_samples.test.sql` 39개 통과(로컬 PostgreSQL 16 + auth 스텁). 기존 묶음은 예전과 같음(`diary_bridge` 5번 1개만 실패, 12/11부터 있던 것).
 - MCP 요약 함수(`health.ts`): tsc 통과, 표본 자료로 밤·날짜 요약 확인. Worker 전체 `npm test`·`tsc`는 이 환경에 패키지를 안 깔아서 못 돌림 → 미니PC에서 배포 전에 돌릴 것(새 시험 2개 들어 있음).
 - 아이폰 jsdom: 새 `health-cloud-run.js` 35개 + 기존 28·28·35개 통과.
-- Swift는 여기서 컴파일 못 함 → GitHub Actions 빌드(업로드 없음)로 확인.
+- Swift는 여기서 컴파일 못 함 → GitHub Actions 빌드(업로드 없음)로 확인: run 52858200595 ARCHIVE SUCCEEDED, 아카이브 앱에 `com.apple.developer.healthkit` 들어감.
 
 ## 형이 "반영해" 한 뒤 순서
 1. **백업** — 미니PC `backup-free.sh`(평소대로).
