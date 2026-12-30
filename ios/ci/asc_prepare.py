@@ -109,7 +109,7 @@ def ensure_bundle(token, ident, name):
 
 
 def ensure_capability(token, bundle, cap):
-    st, js = call(token, "GET", f"/bundleIds/{bundle['id']}/bundleIdCapabilities?limit=200")
+    st, js = call(token, "GET", f"/bundleIds/{bundle['id']}/bundleIdCapabilities")
     if st != 200:
         fail(f"번들 ID 기능 조회 실패 (HTTP {st}): {json.dumps(js, ensure_ascii=False)[:400]}")
     have = {d["attributes"].get("capabilityType") for d in js.get("data", [])}
