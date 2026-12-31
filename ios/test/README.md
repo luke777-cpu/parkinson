@@ -28,3 +28,4 @@ iOS 보조 모듈(www/ios-native.js) 동작 시험 — jsdom으로 Capacitor 플
     cd ios/test && TZ=Asia/Seoul node health-sleep-layer-run.js ../../www
 
 2026-12-31 결과: 30개 전부 통과. GitHub 빌드에서도 돈다.
+2026-12-31 반영: 형 "반영해" → 테스트플라이트 빌드(수면을 일지에 자동 기록·곡선 아래 건강 앱 층).
