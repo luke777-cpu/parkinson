@@ -77,10 +77,22 @@ function makeEnv({ sessionOn = true, serverSleep = false, ios = true } = {}){
     ok("올리기 됨", env.calls.some(c => c.name === "upload_health_samples"));
     ok("꺼져 있으면 수면 → 일지 안 부름", !env.calls.some(c => c.name === "health_sleep_to_diary"));
 
-    // 켜기: 설정 → 지난 2주 맞추기
+    // 켜기: 설정 → 지난 2주 맞추기. 바꾸는 중 다시 눌러도 무시(형 신고: 켜면 조금 뒤 꺼짐)
     env.calls.length = 0;
-    await env.els.hcSleepToggle.onclick();
-    await sleep(30);
+    const slowRpc = env.window.YK_WATCH_CLOUD.rpc;
+    let release; const gate = new Promise(r => { release = r; });
+    env.window.YK_WATCH_CLOUD.rpc = async (n, a) => { if(n === "health_sleep_to_diary") await gate; return slowRpc(n, a); };
+    const p1 = env.els.hcSleepToggle.onclick();
+    await sleep(20);
+    ok("켜는 중엔 토글이 바로 켜진 모양 + 흐리게", /id="hcSleepToggle" role="switch" aria-checked="true" aria-disabled="true"/.test(card()));
+    ok("켜는 중 안내", /켜는 중… 지난 2주를 맞추느라/.test(card()));
+    let confirms = 0; const realConfirm = env.window.confirm; env.window.confirm = () => { confirms++; return true; };
+    await env.els.hcSleepToggle.onclick();     // 두 번째 탭
+    await env.els.hcToggle.onclick();          // 위 큰 스위치 탭
+    ok("바꾸는 중 두 번째 탭·큰 스위치 탭은 무시(끄기·지우기 안 감)", confirms === 0 && env.calls.filter(c => c.name === "health_sleep_diary_set").length === 1 && !env.calls.some(c => c.name === "health_upload_disable"));
+    env.window.confirm = realConfirm;
+    release(); await p1; await sleep(30);
+    env.window.YK_WATCH_CLOUD.rpc = slowRpc;
     const setCall = env.calls.find(c => c.name === "health_sleep_diary_set");
     ok("켜기 → health_sleep_diary_set(true)", setCall && setCall.args.p_on === true);
     const sync = env.calls.find(c => c.name === "health_sleep_to_diary");
@@ -96,21 +108,22 @@ function makeEnv({ sessionOn = true, serverSleep = false, ios = true } = {}){
     ok("올린 뒤 최근 3일 수면 → 일지", s2 && s2.args.p_days === 3);
     ok("수면 동기화는 올리기 뒤", env.calls.findIndex(c => c.name === "upload_health_samples") < env.calls.findIndex(c => c.name === "health_sleep_to_diary"));
 
-    // 끄기: 지우기 고름
-    env.setConfirm(true); env.calls.length = 0;
-    await env.els.hcSleepToggle.onclick();
-    await sleep(30);
-    const off = env.calls.find(c => c.name === "health_sleep_diary_set");
-    ok("끄기 + 지우기 → p_on false, p_delete true", off && off.args.p_on === false && off.args.p_delete === true);
-    ok("지운 개수 안내", /자동 수면 기록 14개를 지웠어요/.test(card()));
-
-    // 다시 켰다가 끄기: 남겨 두기
-    await env.els.hcSleepToggle.onclick(); await sleep(30);
+    // 끄기: 묻고 '취소'면 그대로
     env.setConfirm(false); env.calls.length = 0;
     await env.els.hcSleepToggle.onclick(); await sleep(30);
-    const off2 = env.calls.find(c => c.name === "health_sleep_diary_set");
-    ok("끄기 + 남겨 두기 → p_delete false", off2 && off2.args.p_delete === false);
+    ok("끄기 물음에 취소 → 아무것도 안 바뀜", !env.calls.some(c => c.name === "health_sleep_diary_set") && /aria-checked="true"/.test(card()));
+    // 끄기: 확인 → 끄고 기록은 남김(지우기 없음)
+    env.setConfirm(true); env.calls.length = 0;
+    await env.els.hcSleepToggle.onclick(); await sleep(30);
+    const off = env.calls.find(c => c.name === "health_sleep_diary_set");
+    ok("끄기 → p_on false, p_delete false(기록 남김)", off && off.args.p_on === false && off.args.p_delete === false);
     ok("남겨 둔다는 안내", /이미 들어간 기록은 남아 있어요/.test(card()));
+
+    // 위 큰 스위치로 끌 때는 묻는다. 취소면 그대로
+    env.setConfirm(false); env.calls.length = 0;
+    await env.els.hcToggle.onclick(); await sleep(30);
+    ok("큰 스위치 끄기 물음에 취소 → 올리기 그대로", !env.calls.some(c => c.name === "health_upload_disable"));
+    env.setConfirm(true);
 
     // 서버가 아직 옛 판(함수 없음)이어도 올리기는 그대로
     env.server.sleep_to_diary = true;

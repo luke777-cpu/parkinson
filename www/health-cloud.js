@@ -77,7 +77,7 @@
   }
 
   var uploading = null;
-  var ui = { msg: "", busy: false, server: null, consent: false };
+  var ui = { msg: "", busy: false, server: null, consent: false, sleepWant: null };  /* sleepWant: 서버에 바꾸는 중인 수면 토글 값 */
 
   function sendAll(items){
     var saved = 0, i = 0;
@@ -169,15 +169,19 @@
     bind();
   }
   function sleepRowHtml(){
-    var st = ui.server || {}, on = st.sleep_to_diary === true, last = readJson(SLEEP_LAST_KEY) || {};
+    /* 2026-12-31 고침: 서버에 바꾸는 동안에도 누른 쪽으로 바로 보이고, 끝날 때까지 다시 눌리지 않게 */
+    var st = ui.server || {}, pending = ui.sleepWant !== null, on = pending ? ui.sleepWant : st.sleep_to_diary === true, last = readJson(SLEEP_LAST_KEY) || {};
     return '<div class="li"><div class="grow"><div class="name">' + tr("수면을 일지에 자동 기록", "Add sleep to the diary automatically") + '</div><div class="meta">' +
       tr("켜면 건강 앱의 밤잠(잠든·깬 시각, 잔 시간)을 회원판 일지에 '수면' 기록으로 넣어요. 출처가 '건강 앱 자동'으로 따로 표시돼요. 같은 밤에 직접 적은 잠든·깬 기록이 있으면 그 기록을 쓰고 자동 기록은 빼요. 낮잠은 넣지 않아요.",
          "When on, your night sleep from the Health app (fell asleep, woke up, minutes asleep) is added to the members diary as a sleep record, marked as 'Health app auto'. If you logged sleep yourself that night, yours is used instead. Naps are not added.") +
-      (on && typeof st.sleep_events === "number" ? '<br>' + tr("일지에 들어간 자동 수면 기록 " + st.sleep_events + "개", st.sleep_events + " automatic sleep records in the diary") + (last.at ? ' · ' + tr("마지막 확인 ", "last checked ") + fmtTime(last.at) : '') : '') +
-      '</div></div><div class="toggle' + (on ? ' on' : '') + '" id="hcSleepToggle" role="switch" aria-checked="' + on + '"></div></div>';
+      (pending ? '<br>' + (ui.sleepWant ? tr("켜는 중… 지난 2주를 맞추느라 몇 초 걸려요.", "Turning on… matching the last 2 weeks takes a few seconds.") : tr("끄는 중…", "Turning off…")) :
+       on && typeof st.sleep_events === "number" ? '<br>' + tr("일지에 들어간 자동 수면 기록 " + st.sleep_events + "개", st.sleep_events + " automatic sleep records in the diary") + (last.at ? ' · ' + tr("마지막 확인 ", "last checked ") + fmtTime(last.at) : '') : '') +
+      '</div></div><div class="toggle' + (on ? ' on' : '') + '" id="hcSleepToggle" role="switch" aria-checked="' + on + '"' + (pending || ui.busy ? ' aria-disabled="true" style="opacity:.55"' : '') + '></div></div>';
   }
   function setSleep(on){
+    if(ui.busy || ui.sleepWant !== null) return Promise.resolve();   /* 바꾸는 중에는 다시 누른 것 무시 */
     if(on){
+      ui.sleepWant = true;
       return busy(rpc("health_sleep_diary_set", { p_on: true }).then(function(){
         ui.server = Object.assign({}, ui.server, { sleep_to_diary: true });
         return syncSleep(SLEEP_BACKFILL_DAYS);
@@ -186,15 +190,16 @@
         ui.msg = n ? tr("켰어요. 지난 2주 밤잠 " + n + "번을 일지에 맞췄어요.", "On. Matched " + n + " nights from the last 2 weeks.")
                    : tr("켰어요. 밤잠 자료가 올라오면 일지에 넣을게요.", "On. Sleep will be added once night sleep data arrives.");
         return refreshServerStatus();
-      }, function(e){ ui.msg = errText(e); }));
+      }, function(e){ ui.msg = errText(e); }).finally(function(){ ui.sleepWant = null; }));
     }
-    var del = window.confirm(tr("자동으로 넣은 수면 기록도 일지에서 지울까요?\n확인: 지우기 · 취소: 남겨 두기",
-                                "Also delete the automatic sleep records from the diary?\nOK: delete · Cancel: keep"));
-    return busy(rpc("health_sleep_diary_set", { p_on: false, p_delete: del }).then(function(r){
-      ui.msg = del ? tr("껐고, 자동 수면 기록 " + ((r && r.deleted_events) || 0) + "개를 지웠어요", "Off; deleted " + ((r && r.deleted_events) || 0) + " records")
-                   : tr("껐어요. 이미 들어간 기록은 남아 있어요.", "Off. Existing records kept.");
+    /* 끌 때는 묻기만 하고 기록은 남긴다(지우기는 '끄고 서버 자료 지우기'). 한 번 더 누른 것이 기록 삭제로 가지 않게 */
+    if(!window.confirm(tr("수면 자동 기록을 끌까요? 이미 일지에 들어간 수면 기록은 그대로 남아요.",
+                          "Turn off automatic sleep records? Records already in the diary stay."))) return Promise.resolve();
+    ui.sleepWant = false;
+    return busy(rpc("health_sleep_diary_set", { p_on: false, p_delete: false }).then(function(){
+      ui.msg = tr("껐어요. 이미 들어간 기록은 남아 있어요.", "Off. Existing records kept.");
       return refreshServerStatus();
-    }, function(e){ ui.msg = errText(e); }));
+    }, function(e){ ui.msg = errText(e); }).finally(function(){ ui.sleepWant = null; }));
   }
   function click(id, fn){ var b = document.getElementById(id); if(b) b.onclick = fn; }
   function busy(p){ ui.busy = true; render(); return p.finally(function(){ ui.busy = false; render(); }); }
@@ -212,11 +217,17 @@
     });
     click("hcNow", function(){ ui.msg = tr("올리는 중…", "Uploading…"); render(); upload(true).then(refreshServerStatus); });
     click("hcToggle", function(){
+      if(ui.busy || ui.sleepWant !== null) return;
       if(!isOn() && !ui.consent){ pointAtConsent(); return; }
-      var b = document.getElementById(isOn() ? "hcOff" : "hcOn"); if(b) b.click();
+      if(isOn()){   /* 2026-12-31 고침: 위 큰 스위치는 바로 아래 수면 스위치와 헷갈려서, 끌 때 한 번 묻는다 */
+        if(!window.confirm(tr("건강 앱 자료 올리기를 끌까요? 수면 자동 기록도 같이 멈춰요. 서버 자료는 남아요.",
+                              "Turn off Health app upload? Automatic sleep records stop too. Server data stays."))) return;
+        turnOff(false); return;
+      }
+      var b = document.getElementById("hcOn"); if(b) b.click();
     });
     click("hcSleepToggle", function(){ setSleep(!(ui.server && ui.server.sleep_to_diary === true)); });
-    click("hcOff", function(){ turnOff(false); });
+    click("hcOff", function(){ if(!ui.busy) turnOff(false); });
     click("hcOffDelete", function(){
       if(!window.confirm(tr("서버에 올라간 건강 앱 자료를 모두 지울까요? 일지에 자동으로 넣은 수면 기록도 같이 지워져요. 건강 앱 안의 자료는 그대로예요. 되돌릴 수 없어요.",
                              "Delete all uploaded Health app data from the server? Automatic sleep records in the diary are deleted too. Data in the Health app stays. This can't be undone."))) return;
