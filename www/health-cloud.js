@@ -72,6 +72,7 @@
     if(ui.server && ui.server.sleep_to_diary === false) return Promise.resolve(null);
     return rpc("health_sleep_to_diary", { p_days: days || SLEEP_DAYS, p_tz: tzName() }).then(function(r){
       if(r && r.enabled) writeJson(SLEEP_LAST_KEY, { at: Date.now(), written: r.written || 0, removed: r.removed || 0, nights: r.nights || 0 });
+      if(r && (r.written || r.removed) && window.YK_HEALTH_SLEEP_LOG) window.YK_HEALTH_SLEEP_LOG._reset();   /* 기록 탭 다시 읽게 */
       return r;
     }).catch(function(){ return null; });
   }

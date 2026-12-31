@@ -189,6 +189,63 @@ function makeEnv({ sessionOn = true, serverSleep = false, ios = true } = {}){
     ok("안드로이드·웹에서는 꺼짐", !env.window.YK_HEALTH_LAYER && !env.window.YK_HEALTH_CLOUD);
   }
 
+  /* ---------- 기록 탭: 건강 앱 자동 수면 줄 ---------- */
+  {
+    // 아주 작은 DOM: 이 시험에 쓰는 선택자만
+    class El {
+      constructor(tag){ this.tagName = tag; this.children = []; this.attrs = {}; this.dataset = {}; this.className = ""; this._html = ""; this.parentNode = null; }
+      set innerHTML(v){ this._html = v; this.children = []; } get innerHTML(){ return this._html + this.children.map(c => c.outer()).join(""); }
+      outer(){ return `<${this.tagName} class="${this.className}" day="${this.dataset.day || ""}" ${Object.entries(this.attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}>${this.innerHTML}</${this.tagName}>`; }
+      setAttribute(k, v){ this.attrs[k] = String(v); } getAttribute(k){ return k in this.attrs ? this.attrs[k] : null; }
+      appendChild(c){ return this.insertBefore(c, null); }
+      insertBefore(c, ref){ if(c.parentNode) c.parentNode.removeChild(c); const i = ref ? this.children.indexOf(ref) : -1; if(i < 0) this.children.push(c); else this.children.splice(i, 0, c); c.parentNode = this; return c; }
+      removeChild(c){ const i = this.children.indexOf(c); if(i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; }
+      get firstChild(){ return this.children[0] || null; }
+      get nextSibling(){ if(!this.parentNode) return null; const a = this.parentNode.children; return a[a.indexOf(this) + 1] || null; }
+      all(){ return this.children.flatMap(c => [c, ...c.all()]); }
+      matches(sel){
+        let m;
+        if((m = sel.match(/^\.([\w-]+)\[data-day="([^"]+)"\]$/))) return this.className.split(" ").includes(m[1]) && this.dataset.day === m[2];
+        if((m = sel.match(/^\.([\w-]+)$/))) return this.className.split(" ").includes(m[1]);
+        if((m = sel.match(/^\[([\w-]+)\]$/))) return m[1] in this.attrs;
+        return false;
+      }
+      querySelectorAll(sel){ return this.all().filter(e => e.matches(sel)); }
+      querySelector(sel){ return this.querySelectorAll(sel)[0] || null; }
+    }
+    const env = makeEnv({});
+    env.ctx.document.createElement = t => new El(t);
+    const kst = (d, hm) => new Date(`${d}T${hm}:00+09:00`).toISOString();
+    env.window.YK_WATCH_CLOUD.rest = async (m, path) => { env.calls.push({ name: "rest", args: { m, path } }); return [
+      { id: "a", occurred_at: kst("2026-12-31", "00:17"), payload: { kind: "sleep", phase: "start" } },
+      { id: "b", occurred_at: kst("2026-12-30", "05:44"), payload: { kind: "sleep", phase: "end", duration_min: 266 } },
+      { id: "c", occurred_at: kst("2026-12-30", "00:52"), payload: { kind: "sleep", phase: "start" } },
+      { id: "d", occurred_at: kst("2026-12-25", "04:23"), payload: { kind: "sleep", phase: "end", duration_min: 225 } },
+    ]; };
+    env.ctx.fmtDateK = k => "D" + k;
+    env.run("health-layer.js"); await sleep(10);
+    // 기록 탭 모양: 날짜 카드(새 날짜 위), 카드 안 줄은 늦은 시각 위
+    const body = new El("div");
+    const mk = (day, times) => { const c = new El("div"); c.className = "daycard"; c.dataset.day = day; times.forEach(t => { const r = new El("div"); r.className = "evrow"; r.setAttribute("data-hm", t); c.appendChild(r); }); body.appendChild(c); return c; };
+    const c31 = mk("2026-12-31", ["09:10", "07:03", "06:00"]);
+    const c30 = mk("2026-12-30", ["20:00", "06:10"]);
+    const n = await env.window.YK_HEALTH_SLEEP_LOG.decorate(body);
+    const req = env.calls.find(c => c.name === "rest");
+    ok("서버에서 health_auto 수면만 읽음", req && /source=eq\.health_auto/.test(req.args.path) && req.args.m === "GET");
+    ok("4줄 끼워 넣음", n === 4);
+    const order31 = c31.children.map(x => x.getAttribute("data-hm"));
+    ok("12/31 카드: 00:17 잠듦이 맨 아래", JSON.stringify(order31) === JSON.stringify(["09:10", "07:03", "06:00", "00:17"]), JSON.stringify(order31));
+    const order30 = c30.children.map(x => x.getAttribute("data-hm"));
+    ok("12/30 카드: 05:44 깸·00:52 잠듦이 시각 순서", JSON.stringify(order30) === JSON.stringify(["20:00", "06:10", "05:44", "00:52"]), JSON.stringify(order30));
+    const wake = c30.children.find(x => x.getAttribute("data-hm") === "05:44");
+    ok("깸 줄에 잔 시간 4시간 26분 + '건강 앱 자동 · 읽기 전용'", /☀️ 깸 · 잔 시간 4시간 26분/.test(wake._html) && /건강 앱 자동 · 읽기 전용/.test(wake._html));
+    ok("지우기 버튼 없음", !/del|삭제|button/.test(wake._html));
+    const days = body.children.map(c => c.dataset.day);
+    ok("앱 기록 없는 날(12/25)은 새 카드로, 날짜 순서 맞게", JSON.stringify(days) === JSON.stringify(["2026-12-31", "2026-12-30", "2026-12-25"]) && /건강 앱 수면만/.test(body.children[2]._html));
+    await env.window.YK_HEALTH_SLEEP_LOG.decorate(body);
+    ok("다시 그려도 줄이 두 번 생기지 않음", body.querySelectorAll("[data-health-auto]").filter(e => e.className === "evrow").length === 4);
+  }
+
   const fail = res.filter(r => r[0] === "FAIL");
   res.forEach(r => console.log(r[0], r[1], r[2] ? "— " + r[2] : ""));
   console.log(`\n${res.length - fail.length}/${res.length} 통과`);

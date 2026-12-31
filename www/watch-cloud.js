@@ -266,6 +266,6 @@
 
   window.YK_WATCH_CLOUD = { upload: upload, isOn: isOn, render: render, _cfg: CFG, _consentVersion: CONSENT_VERSION,
     /* health-cloud.js가 같은 회원판 로그인으로 서버를 부를 때 쓴다 */
-    rpc: rpc, getSession: getSession, errText: errText };
+    rpc: rpc, rest: rest, getSession: getSession, errText: errText };
   Promise.resolve(watch.ready).then(function(){ render(); if(getSession()) refreshServerStatus(); if(isOn()) soon(5000); });
 })();

@@ -3357,6 +3357,9 @@ function renderLog(){
     body.appendChild(card);
   });
 }
+/* 2026-12-31: 기록 탭에 회원판 서버의 '건강 앱 자동' 수면 기록을 읽기 전용 줄로 끼워 보여 줌(iOS, health-layer.js). 앱 기록·백업에는 안 섞음 */
+const _renderLogBase=renderLog;
+renderLog=function(){ _renderLogBase(); if(window.YK_HEALTH_SLEEP_LOG) window.YK_HEALTH_SLEEP_LOG.decorate(document.getElementById("logBody")); };
 
 /* ---------- render: TREND ---------- */
 function renderTrend(){

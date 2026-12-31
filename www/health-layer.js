@@ -147,8 +147,62 @@
   }
 
   window.YK_HEALTH_LAYER = { draw: draw, _nightFor: nightFor, _cache: cache };
+
+  /* ---------- 기록 탭: '건강 앱 자동' 수면 줄(읽기 전용) — 2026-12-31 ----------
+     회원판 서버 일지(diary_events, source=health_auto)의 잠든·깬 기록을 기록 탭 날짜 카드에 끼워 보여 준다.
+     앱 안 기록(db.events)·백업에는 넣지 않고, 지우기 버튼도 없다(끄기·지우기는 설정의 건강 앱 자료 칸). */
+  var sleepRows = null, sleepAt = 0, logToken = 0;
+  function fetchSleepRows(){
+    if(sleepRows && Date.now() - sleepAt < 5 * 60000) return Promise.resolve(sleepRows);
+    var c = cloud();
+    if(!c || !c.rest) return Promise.resolve([]);
+    var since = new Date(Date.now() - 45 * 86400000).toISOString();
+    return c.rest("GET", "/diary_events?select=id,occurred_at,payload&source=eq.health_auto&occurred_at=gte." + encodeURIComponent(since) + "&order=occurred_at.desc&limit=200")
+      .then(function(rows){ sleepRows = Array.isArray(rows) ? rows : []; sleepAt = Date.now(); return sleepRows; });
+  }
+  function dayKeyOf(ms){ var d = new Date(ms); return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()); }
+  function fmtDay(k){ try{ if(typeof fmtDateK === "function") return fmtDateK(k); }catch(e){} return k; }
+  function sleepRowEl(r){
+    var ms = Date.parse(r.occurred_at), p = r.payload || {}, start = p.phase === "start";
+    var el = document.createElement("div");
+    el.className = "evrow"; el.setAttribute("data-health-auto", "1"); el.setAttribute("data-hm", hhmm(ms));
+    el.innerHTML = '<div class="t">' + hhmm(ms) + '</div><div class="b"><div class="s">' +
+      (start ? tr("🌙 잠듦", "🌙 Fell asleep") : tr("☀️ 깸", "☀️ Woke up") + (typeof p.duration_min === "number" ? " · " + tr("잔 시간 ", "slept ") + dur(p.duration_min) : "")) +
+      '</div><div class="m">' + tr("건강 앱 자동 · 읽기 전용", "Health app auto · read-only") + '</div></div>' +
+      '<span class="pill" style="background:#5B6FA8">' + tr("수면", "Sleep") + '</span>';
+    return el;
+  }
+  function decorate(body){
+    if(!body || !session()) return Promise.resolve(0);
+    var my = ++logToken;
+    return fetchSleepRows().then(function(rows){
+      if(my !== logToken) return 0;
+      Array.prototype.slice.call(body.querySelectorAll('[data-health-auto]')).forEach(function(x){ x.parentNode.removeChild(x); });
+      var n = 0;
+      rows.forEach(function(r){
+        var ms = Date.parse(r.occurred_at); if(!isFinite(ms)) return;
+        var k = dayKeyOf(ms), card = body.querySelector('.daycard[data-day="' + k + '"]');
+        if(!card){
+          card = document.createElement("div"); card.className = "daycard"; card.dataset.day = k; card.setAttribute("data-health-auto", "1");
+          card.innerHTML = '<h3>' + esc(fmtDay(k)) + '</h3><div class="sub">' + tr("건강 앱 수면만 있어요", "Health app sleep only") + '</div>';
+          var after = Array.prototype.slice.call(body.querySelectorAll(".daycard")).filter(function(c){ return c.dataset.day > k; });
+          var ref = after.length ? after[after.length - 1].nextSibling : body.firstChild;
+          body.insertBefore(card, ref);
+        }
+        /* 카드 안 줄은 늦은 시각이 위: 내 시각보다 이르거나 같은 첫 줄 앞에 넣는다 */
+        var me = hhmm(ms), rowsIn = Array.prototype.slice.call(card.querySelectorAll(".evrow"));
+        var before = rowsIn.find(function(x){ var t = x.getAttribute("data-hm") || ((x.querySelector(".t") || {}).textContent || ""); return t <= me; });
+        card.insertBefore(sleepRowEl(r), before || null);
+        n++;
+      });
+      return n;
+    }).catch(function(){ return 0; });
+  }
+  window.YK_HEALTH_SLEEP_LOG = { decorate: decorate, _reset: function(){ sleepRows = null; } };
   /* 곡선 탭이 먼저 그려졌으면 한 번 맞춰 그림 */
   Promise.resolve(window.YK_WATCH && window.YK_WATCH.ready).then(function(){
     var sel = document.getElementById("curveDate"); if(sel && sel.value) draw(sel.value);
+    var log = document.getElementById("tab-log");
+    if(log && log.classList && log.classList.contains("active") && window.YK_HEALTH_SLEEP_LOG) window.YK_HEALTH_SLEEP_LOG.decorate(document.getElementById("logBody"));
   });
 })();
