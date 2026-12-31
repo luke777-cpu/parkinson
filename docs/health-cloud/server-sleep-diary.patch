@@ -1,0 +1,451 @@
+From ce8e2b53f8321b5af3b45bcb892f42a9633a656a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 31 Dec 2026 01:43:38 +0000
+Subject: [PATCH] =?UTF-8?q?=EA=B1=B4=EA=B0=95=20=EC=95=B1=20=EC=88=98?=
+ =?UTF-8?q?=EB=A9=B4=20=E2=86=92=20=EC=9D=BC=EC=A7=80=20=EC=88=98=EB=A9=B4?=
+ =?UTF-8?q?=20=EA=B8=B0=EB=A1=9D(health=5Fauto):=20=EC=BC=9C=EA=B8=B0=20?=
+ =?UTF-8?q?=EC=84=A4=EC=A0=95=C2=B7=EB=8F=99=EA=B8=B0=ED=99=94=20=ED=95=A8?=
+ =?UTF-8?q?=EC=88=98=C2=B7=ED=9A=8C=EC=9B=90=20=EA=B8=B0=EB=A1=9D=20?=
+ =?UTF-8?q?=EC=9A=B0=EC=84=A0=C2=B7=EB=81=84=EA=B3=A0=20=EC=A7=80=EC=9A=B0?=
+ =?UTF-8?q?=EA=B8=B0?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- diary_events 출처 health_auto(legacy_id hk-sleep-YYYYMMDD-start|end, 회원마다 하나뿐)
+- diary_health_consent.sleep_to_diary(기본 꺼짐), health_sleep_diary_set, health_sleep_to_diary(p_days, p_tz)
+- 같은 밤 회원(·회원의 AI) 잠든·깬 기록이 있으면 자동 기록 빼고 지움, 늦게 온 구간이면 시각 다시 씀
+- health_upload_disable(true)이 자동 수면 기록도 지움, health_upload_status에 sleep_to_diary·sleep_events
+- SECURITY DEFINER 없음, AI 전용 계정·OAuth 불가, 직접 넣기·지우기 막음
+- pgTAP diary_health_sleep_diary 34개(로컬 PG16)
+- MCP get_daily_log 설명에 health_auto 한 문장, 회원판 원격 목록에 '건강 앱 자동(수면)' 표시
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ cloud-bridge.js                               |   2 +-
+ ...0261231120000_diary_health_sleep_diary.sql | 249 ++++++++++++++++++
+ .../tests/diary_health_sleep_diary.test.sql   | 128 +++++++++
+ workers/mcp/src/tools.ts                      |   3 +-
+ 4 files changed, 380 insertions(+), 2 deletions(-)
+ create mode 100644 supabase/migrations/20261231120000_diary_health_sleep_diary.sql
+ create mode 100644 supabase/tests/diary_health_sleep_diary.test.sql
+
+diff --git a/cloud-bridge.js b/cloud-bridge.js
+index 6a27839..6312e4c 100644
+--- a/cloud-bridge.js
++++ b/cloud-bridge.js
+@@ -796,7 +796,7 @@ function loadRemoteDay(){
+   api("GET", "/diary_events?select=id,kind,occurred_at,payload,source&occurred_at=gte."+encodeURIComponent(new Date(start).toISOString())+
+     "&occurred_at=lt."+encodeURIComponent(new Date(start+86400000).toISOString())+"&order=occurred_at.asc,id.asc&limit=200").then(function(rows){
+     box.innerHTML = (rows && rows.length) ? rows.map(function(r){
+-      return '<div class="li"><div class="grow"><div class="name">'+esc(fmtKst(r.occurred_at))+' · '+esc(payloadText(r.kind, r.payload))+'</div><div class="meta">'+(r.source==="agent_request"?tr("에이전트 요청 승인","Agent request"):r.source==="agent_auto"?tr("AI 바로 기록","AI direct"):tr("기기에서 올림","Uploaded"))+'</div></div></div>';
++      return '<div class="li"><div class="grow"><div class="name">'+esc(fmtKst(r.occurred_at))+' · '+esc(payloadText(r.kind, r.payload))+'</div><div class="meta">'+(r.source==="agent_request"?tr("에이전트 요청 승인","Agent request"):r.source==="agent_auto"?tr("AI 바로 기록","AI direct"):r.source==="health_auto"?tr("건강 앱 자동(수면)","Health app auto (sleep)"):tr("기기에서 올림","Uploaded"))+'</div></div></div>';
+     }).join("") : '<div class="meta" style="padding:6px 12px">'+tr("공유된 기록이 없어요","No shared records")+'</div>';
+   }).catch(function(e){ setMsg(errText(e)); });
+ }
+diff --git a/supabase/migrations/20261231120000_diary_health_sleep_diary.sql b/supabase/migrations/20261231120000_diary_health_sleep_diary.sql
+new file mode 100644
+index 0000000..753f15f
+--- /dev/null
++++ b/supabase/migrations/20261231120000_diary_health_sleep_diary.sql
+@@ -0,0 +1,249 @@
++-- 건강 앱 수면 → 일지 수면 기록 (2026-12-31 작성, 운영 적용은 형 "반영해" 뒤)
++--  · 켠 회원만: 건강 앱 자료 올리기 동의(diary_health_consent)가 있고, 그 행의 sleep_to_diary가 켜져 있을 때.
++--  · 누가 쓰나: 회원 본인 직접 로그인 세션(아이폰 앱이 건강 앱 자료를 올린 직후 health_sleep_to_diary를 부른다).
++--    AI 전용 계정·OAuth 토큰은 켜기·쓰기 모두 불가. SECURITY DEFINER 없음.
++--  · 무엇을 쓰나: 깬 날짜마다 밤잠 하나(3시간 넘게 비면 다른 밤, 잔 시간 3시간 이상, 15시 전에 깬 것 중 가장 긴 것).
++--      잠든 시각 → diary_events life {kind:sleep, phase:start}
++--      깬 시각   → diary_events life {kind:sleep, phase:end, duration_min: 잔 시간(분)}
++--    source = 'health_auto', legacy_id = 'hk-sleep-YYYYMMDD-start|end' (회원마다 하나뿐 → 중복 없음).
++--  · 회원 기록이 먼저: 같은 밤에 회원(또는 회원의 AI)이 적은 잠든·깬 기록이 있으면 그쪽은 쓰지 않고,
++--    이미 써 둔 자동 기록이 있으면 지운다. 낮잠(phase nap)은 건드리지 않는다.
++--  · 시각이 바뀌면(늦게 올라온 수면 구간) 자동 기록을 지우고 새 시각으로 다시 쓴다.
++--  · 취소: health_sleep_diary_set(false, true) = 끄고 자동 수면 기록 모두 지우기.
++--          health_upload_disable(true) = 건강 자료와 함께 자동 수면 기록도 지움. 탈퇴하면 연쇄 삭제.
++--  · 자동 기록은 회원만 지울 수 있다(health_auto만, 함수 안에서만).
++
++set check_function_bodies = off;
++
++-- ─────────────────────────────────────────────────────────────
++-- 1. 일지 표: 새 출처 'health_auto'
++-- ─────────────────────────────────────────────────────────────
++alter table public.diary_events drop constraint if exists diary_events_source_check;
++alter table public.diary_events add constraint diary_events_source_check
++  check (source in ('browser_upload','agent_request','agent_auto','health_auto'));
++alter table public.diary_events drop constraint if exists diary_events_legacy_source;
++alter table public.diary_events add constraint diary_events_legacy_source
++  check ((source in ('browser_upload','health_auto')) = (legacy_id is not null));
++alter table public.diary_events drop constraint if exists diary_events_health_auto_shape;
++alter table public.diary_events add constraint diary_events_health_auto_shape
++  check (source <> 'health_auto' or (kind = 'life' and payload ->> 'kind' = 'sleep'
++                                     and payload ->> 'phase' in ('start','end')
++                                     and legacy_id ~ '^hk-sleep-[0-9]{8}-(start|end)$'));
++
++create or replace function public.diary_events_before_insert()
++returns trigger language plpgsql set search_path = '' as $$
++begin
++  new.input_hash := public.diary_input_hash(new.kind, new.occurred_at, new.payload);
++  new.created_at := now();
++  new.schema_version := 1;
++  if new.source = 'agent_request' and coalesce(current_setting('diary.decision', true), '') <> 'on' then
++    raise exception 'AGENT_SOURCE_REQUIRES_APPROVAL' using errcode = '42501';
++  end if;
++  if new.source = 'agent_auto' and coalesce(current_setting('diary.auto', true), '') <> 'on' then
++    raise exception 'AGENT_AUTO_REQUIRES_FUNCTION' using errcode = '42501';
++  end if;
++  if new.source = 'health_auto' and coalesce(current_setting('diary.health', true), '') <> 'on' then
++    raise exception 'HEALTH_AUTO_REQUIRES_FUNCTION' using errcode = '42501';
++  end if;
++  return new;
++end $$;
++
++-- 자동 수면 기록 지우기: 회원 본인 직접 세션, 함수 안에서만
++drop policy if exists diary_events_owner_health_delete on public.diary_events;
++create policy diary_events_owner_health_delete on public.diary_events
++  for delete to authenticated
++  using (user_id = (select auth.uid()) and not public.diary_is_agent()
++         and source = 'health_auto'
++         and coalesce(current_setting('diary.health', true), '') = 'on');
++
++-- ─────────────────────────────────────────────────────────────
++-- 2. 켜기 설정: 건강 자료 동의 행에 붙인다(동의를 끄면 같이 사라짐). 기본 꺼짐.
++-- ─────────────────────────────────────────────────────────────
++alter table public.diary_health_consent add column if not exists sleep_to_diary boolean not null default false;
++grant update (sleep_to_diary) on table public.diary_health_consent to authenticated;
++
++-- 자동 수면 기록 모두 지우기(내부용)
++create or replace function public.diary_health_sleep_clear()
++returns int language plpgsql volatile security invoker set search_path = '' as $$
++declare n int := 0;
++begin
++  perform set_config('diary.health', 'on', true);
++  delete from public.diary_events where user_id = (select auth.uid()) and source = 'health_auto';
++  get diagnostics n = row_count;
++  perform set_config('diary.health', '', true);
++  return n;
++end $$;
++
++-- 켜기·끄기. 끌 때 p_delete가 true면 지금까지 들어간 자동 수면 기록도 지운다.
++create or replace function public.health_sleep_diary_set(p_on boolean, p_delete boolean default false)
++returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
++declare v_uid uuid := (select auth.uid()); n int := 0;
++begin
++  if v_uid is null or public.diary_is_agent() or public.diary_via_oauth_client() then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  if p_on is null then raise exception 'ON_INVALID' using errcode = '22023'; end if;
++  if p_on and not exists (select 1 from public.diary_health_consent c where c.user_id = v_uid) then
++    raise exception 'HEALTH_UPLOAD_OFF' using errcode = '42501';
++  end if;
++  update public.diary_health_consent set sleep_to_diary = p_on where user_id = v_uid;
++  if not p_on and coalesce(p_delete, false) then
++    n := public.diary_health_sleep_clear();
++  end if;
++  return jsonb_build_object('sleep_to_diary', p_on, 'deleted_events', n);
++end $$;
++
++-- ─────────────────────────────────────────────────────────────
++-- 3. 수면 → 일지
++--    p_days: 오늘부터 며칠 전 깬 밤까지(1~31, 보통 3). p_tz: 회원 시간대(날짜 나누기·source_tz).
++-- ─────────────────────────────────────────────────────────────
++create or replace function public.health_sleep_to_diary(p_days int default 3, p_tz text default 'Asia/Seoul')
++returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
++declare
++  v_uid uuid := (select auth.uid());
++  v_tz text := coalesce(nullif(p_tz, ''), 'Asia/Seoul');
++  v_from_date date;
++  r record;
++  ph record;
++  v_lid text;
++  v_old record;
++  v_user boolean;
++  v_written int := 0; v_kept int := 0; v_removed int := 0; v_user_first int := 0; v_nights int := 0;
++  v_out jsonb := '[]'::jsonb;
++begin
++  if v_uid is null or public.diary_is_agent() or public.diary_via_oauth_client() then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  if p_days is null or p_days < 1 or p_days > 31 then
++    raise exception 'DAYS_INVALID' using errcode = '22023';
++  end if;
++  if not public.diary_valid_tz(v_tz) or not exists (select 1 from pg_catalog.pg_timezone_names where name = v_tz) then
++    raise exception 'TZ_INVALID' using errcode = '22023';
++  end if;
++  if not exists (select 1 from public.diary_health_consent c where c.user_id = v_uid and c.sleep_to_diary) then
++    return jsonb_build_object('enabled', false);
++  end if;
++  v_from_date := (now() at time zone v_tz)::date - (p_days - 1);
++
++  perform set_config('diary.health', 'on', true);
++  for r in
++    with seg as (
++      select h.start_at s, h.end_at e, h.label, h.src
++        from public.diary_health_samples h
++       where h.user_id = v_uid and h.kind = 'sleep'
++         and h.end_at >= (v_from_date::timestamp at time zone v_tz) - interval '1 day'
++    ), ord as (   -- 밤 나누기: 앞 구간들의 가장 늦은 끝에서 3시간 넘게 비면 새 밤(MCP get_health_summary와 같은 규칙)
++      select seg.*, max(e) over (order by s, e rows between unbounded preceding and 1 preceding) prev_end from seg
++    ), grp as (
++      select ord.*, sum(case when prev_end is null or s - prev_end > interval '3 hours' then 1 else 0 end) over (order by s, e) g from ord
++    ), flag as (  -- 그 밤에 시계 단계(deep·core·rem)가 있으면 시계 것만 센다
++      select grp.*, bool_or(label in ('deep','core','rem') and src = 'watch') over (partition by g) use_watch,
++             bool_or(label in ('deep','core','rem')) over (partition by g) staged from grp
++    ), cnt as (
++      select * from flag where label <> 'in_bed' and label <> 'awake' and (not use_watch or src = 'watch')
++    ), night as (
++      select g, min(s) s, max(e) e,
++             round(sum(extract(epoch from e - s) / 60) filter (where (staged and label in ('deep','core','rem')) or (not staged and label = 'asleep')))::int asleep_min
++        from cnt group by g
++    )
++    select distinct on (wake_date) (n.e at time zone v_tz)::date wake_date, n.s, n.e, n.asleep_min
++      from night n
++     where n.asleep_min >= 180
++       and extract(hour from n.e at time zone v_tz) < 15
++       and n.e <= now() - interval '30 minutes'
++       and (n.e at time zone v_tz)::date >= v_from_date
++     order by wake_date, n.asleep_min desc, n.e desc
++  loop
++    v_nights := v_nights + 1;
++    for ph in
++      select 'start'::text phase, date_trunc('minute', r.s) at_ts,
++             r.s - interval '4 hours' win_from, r.e win_to,
++             jsonb_build_object('kind', 'sleep', 'phase', 'start') payload
++      union all
++      select 'end', date_trunc('minute', r.e),
++             r.s, r.e + interval '4 hours',
++             jsonb_build_object('kind', 'sleep', 'phase', 'end', 'duration_min', least(r.asleep_min, 1440))
++    loop
++      v_lid := 'hk-sleep-' || to_char(r.wake_date, 'YYYYMMDD') || '-' || ph.phase;
++      select e.id, e.occurred_at, e.payload into v_old
++        from public.diary_events e where e.user_id = v_uid and e.legacy_id = v_lid;
++      -- 회원(또는 회원의 AI)이 같은 밤에 적은 잠든·깬 기록
++      select exists (
++        select 1 from public.diary_events e
++         where e.user_id = v_uid and e.kind = 'life' and e.source <> 'health_auto'
++           and e.payload ->> 'kind' = 'sleep' and e.payload ->> 'phase' = ph.phase
++           and e.occurred_at between ph.win_from and ph.win_to) into v_user;
++      if v_user then
++        v_user_first := v_user_first + 1;
++        if v_old.id is not null then
++          delete from public.diary_events where id = v_old.id;
++          v_removed := v_removed + 1;
++        end if;
++        continue;
++      end if;
++      if v_old.id is not null and v_old.occurred_at = ph.at_ts and v_old.payload = ph.payload then
++        v_kept := v_kept + 1;
++        continue;
++      end if;
++      if v_old.id is not null then
++        delete from public.diary_events where id = v_old.id;
++      end if;
++      insert into public.diary_events (user_id, kind, occurred_at, source_tz, payload, source, legacy_id)
++      values (v_uid, 'life', ph.at_ts, v_tz, ph.payload, 'health_auto', v_lid);
++      v_written := v_written + 1;
++      v_out := v_out || jsonb_build_object('legacy_id', v_lid, 'occurred_at', ph.at_ts);
++    end loop;
++  end loop;
++  perform set_config('diary.health', '', true);
++
++  return jsonb_build_object('enabled', true, 'nights', v_nights, 'written', v_written, 'kept', v_kept,
++                            'removed', v_removed, 'user_first', v_user_first, 'items', v_out);
++end $$;
++
++-- ─────────────────────────────────────────────────────────────
++-- 4. 기존 함수 고침
++-- ─────────────────────────────────────────────────────────────
++-- 끄기: 서버 자료를 지울 때 자동 수면 기록도 같이 지운다
++create or replace function public.health_upload_disable(p_delete_data boolean)
++returns jsonb language plpgsql volatile security invoker set search_path = '' as $$
++declare n int := 0; m int := 0;
++begin
++  if (select auth.uid()) is null or public.diary_is_agent() then
++    raise exception 'NOT_ALLOWED' using errcode = '42501';
++  end if;
++  delete from public.diary_health_consent where user_id = (select auth.uid());
++  if coalesce(p_delete_data, false) then
++    delete from public.diary_health_samples where user_id = (select auth.uid());
++    get diagnostics n = row_count;
++    m := public.diary_health_sleep_clear();
++  end if;
++  return jsonb_build_object('enabled', false, 'deleted_samples', n, 'deleted_sleep_events', m);
++end $$;
++
++-- 상태: 자동 수면 기록 켜짐 여부와 개수
++create or replace function public.health_upload_status()
++returns jsonb language sql stable security invoker set search_path = '' as $$
++  select jsonb_build_object(
++    'enabled', exists (select 1 from public.diary_health_consent c where c.user_id = (select auth.uid())),
++    'consent_version', (select c.consent_version from public.diary_health_consent c where c.user_id = (select auth.uid())),
++    'sleep_to_diary', coalesce((select c.sleep_to_diary from public.diary_health_consent c where c.user_id = (select auth.uid())), false),
++    'sleep_events', (select count(*) from public.diary_events e where e.user_id = (select auth.uid()) and e.source = 'health_auto'),
++    'samples', (select count(*) from public.diary_health_samples h where h.user_id = (select auth.uid())),
++    'last_at', (select max(h.end_at) from public.diary_health_samples h where h.user_id = (select auth.uid())),
++    'kinds', coalesce((select jsonb_object_agg(kind, n) from (
++        select h.kind, count(*) as n from public.diary_health_samples h where h.user_id = (select auth.uid()) group by h.kind) k), '{}'::jsonb))
++$$;
++
++-- 함수 실행 권한
++do $$
++declare f record;
++begin
++  for f in
++    select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
++     where n.nspname = 'public' and p.proname in
++       ('health_sleep_to_diary','health_sleep_diary_set','diary_health_sleep_clear','health_upload_disable','health_upload_status')
++  loop
++    execute format('revoke all on function %s from public, anon', f.sig);
++    execute format('grant execute on function %s to authenticated', f.sig);
++  end loop;
++end $$;
+diff --git a/supabase/tests/diary_health_sleep_diary.test.sql b/supabase/tests/diary_health_sleep_diary.test.sql
+new file mode 100644
+index 0000000..49154a7
+--- /dev/null
++++ b/supabase/tests/diary_health_sleep_diary.test.sql
+@@ -0,0 +1,128 @@
++-- pgTAP: 건강 앱 수면 → 일지 수면 기록(health_auto). 가상 계정만, 롤백.
++begin;
++create extension if not exists pgtap with schema extensions;
++set search_path = public, extensions;
++select plan(34);
++
++insert into auth.users (id, email, aud, role) values
++  ('00000000-0000-4000-8000-00000000060a', 's-owner@example.test', 'authenticated', 'authenticated'),
++  ('00000000-0000-4000-8000-00000000060b', 's-other@example.test', 'authenticated', 'authenticated'),
++  ('00000000-0000-4000-8000-0000000006aa', 's-agent@example.test', 'authenticated', 'authenticated');
++insert into public.diary_agent_links (agent_id, owner_id, expires_at, auto_write) values
++  ('00000000-0000-4000-8000-0000000006aa', '00000000-0000-4000-8000-00000000060a', now() + interval '1 day', true);
++insert into public.diary_client_links (owner_id, client_id, label) values
++  ('00000000-0000-4000-8000-00000000060a', 'client-claude-s', 'Claude');
++
++create function pg_temp.act(p uuid, p_client text) returns void language plpgsql as $$
++begin
++  perform set_config('role', 'authenticated', true);
++  perform set_config('request.jwt.claims', (case when p_client is null
++    then json_build_object('sub', p, 'role', 'authenticated')
++    else json_build_object('sub', p, 'role', 'authenticated', 'client_id', p_client) end)::text, true);
++end $$;
++create function pg_temp.adm() returns void language plpgsql as $$
++begin perform set_config('role', 'postgres', true); perform set_config('request.jwt.claims', '', true); end $$;
++-- 서울 기준 (오늘 - d일) hh:mi 의 ms
++create function pg_temp.kst(d int, hh int, mi int) returns numeric language sql as $$
++  select (extract(epoch from ((((now() at time zone 'Asia/Seoul')::date - d) + make_time(hh, mi, 0)) at time zone 'Asia/Seoul')) * 1000)::numeric $$;
++create function pg_temp.kts(d int, hh int, mi int) returns timestamptz language sql as $$
++  select (((now() at time zone 'Asia/Seoul')::date - d) + make_time(hh, mi, 0)) at time zone 'Asia/Seoul' $$;
++create function pg_temp.lid(d int, ph text) returns text language sql as $$
++  select 'hk-sleep-' || to_char((now() at time zone 'Asia/Seoul')::date - d, 'YYYYMMDD') || '-' || ph $$;
++create function pg_temp.at(d int, ph text) returns timestamptz language sql as $$
++  select occurred_at from public.diary_events where legacy_id = pg_temp.lid(d, ph) $$;
++
++-- 구조
++select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
++            where n.nspname = 'public' and p.prosecdef
++              and p.proname in ('health_sleep_to_diary','health_sleep_diary_set','diary_health_sleep_clear')), 0, 'SECURITY DEFINER 없음');
++select ok(not has_function_privilege('anon', 'public.health_sleep_to_diary(integer,text)', 'execute'), 'anon은 못 부름');
++
++-- 회원: 건강 자료 켜고 수면 올림 (어젯밤 = 깬 날짜 오늘(0), 그제 밤 = 깬 날짜 1)
++select pg_temp.act('00000000-0000-4000-8000-00000000060a', null);
++select throws_ok($$ select public.health_sleep_diary_set(true) $$, '42501', 'HEALTH_UPLOAD_OFF', '건강 자료 동의 전엔 못 켬');
++select lives_ok($$ select public.health_upload_enable('health-2026-12-31') $$, '건강 자료 켬');
++select is(public.health_sleep_to_diary(3, 'Asia/Seoul'), '{"enabled":false}'::jsonb, '자동 수면 기록은 기본 꺼짐');
++select is((select count(*)::int from public.upload_health_samples(format('[
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"in_bed","d":"phone"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"core","d":"watch"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"awake","d":"watch"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"deep","d":"watch"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"asleep","d":"phone"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"core","d":"watch"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"core","d":"watch"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"core","d":"watch"},
++  {"k":"sleep","s":%s,"e":%s,"v":0,"l":"core","d":"watch"}]',
++  pg_temp.kst(1, 22, 30), pg_temp.kst(0, 6, 30),
++  pg_temp.kst(0, 0, 17), pg_temp.kst(0, 2, 0),
++  pg_temp.kst(0, 2, 0),  pg_temp.kst(0, 2, 40),
++  pg_temp.kst(0, 2, 40), pg_temp.kst(0, 5, 40),
++  pg_temp.kst(0, 0, 0),  pg_temp.kst(0, 6, 20),
++  pg_temp.kst(2, 23, 0), pg_temp.kst(1, 4, 30),
++  pg_temp.kst(1, 13, 0), pg_temp.kst(1, 14, 0),
++  pg_temp.kst(3, 0, 0),  pg_temp.kst(3, 2, 0),
++  pg_temp.kst(6, 0, 0),  pg_temp.kst(6, 5, 0))::jsonb) x), 1, '수면 구간 올림');
++select is((public.health_sleep_diary_set(true) ->> 'sleep_to_diary')::boolean, true, '자동 수면 기록 켬');
++select is((public.health_upload_status() ->> 'sleep_to_diary')::boolean, true, '상태에 켜짐 보임');
++
++-- 첫 동기화
++select is((public.health_sleep_to_diary(3, 'Asia/Seoul') - 'items'),
++  '{"enabled":true,"nights":2,"written":4,"kept":0,"removed":0,"user_first":0}'::jsonb,
++  '밤 2개(3시간 미만·낮잠·범위 밖 제외) → 기록 4개');
++select is(pg_temp.at(0, 'start'), pg_temp.kts(0, 0, 17), '어젯밤 잠든 시각 = 시계 단계 첫 시각(누운 시각·폰 추정 아님)');
++select is(pg_temp.at(0, 'end'), pg_temp.kts(0, 5, 40), '깬 시각 = 시계 마지막 잠 구간 끝');
++select is((select payload from public.diary_events where legacy_id = pg_temp.lid(0, 'end')),
++  '{"kind":"sleep","phase":"end","duration_min":283}'::jsonb, '깬 기록에 잔 시간(시계 단계 합 103+180분, 깸 제외)');
++select is((select source || '/' || source_tz from public.diary_events where legacy_id = pg_temp.lid(0, 'start')), 'health_auto/Asia/Seoul', '출처 health_auto');
++select is(pg_temp.at(1, 'start'), pg_temp.kts(2, 23, 0), '그제 밤 잠든 시각(전날 23시)');
++select is((select count(*)::int from public.diary_events where source = 'health_auto' and payload ->> 'phase' = 'nap'), 0, '낮잠은 안 씀');
++
++-- 두 번 불러도 그대로
++select is((public.health_sleep_to_diary(3, 'Asia/Seoul') - 'items'),
++  '{"enabled":true,"nights":2,"written":0,"kept":4,"removed":0,"user_first":0}'::jsonb, '다시 불러도 중복 없음');
++
++-- 회원(의 AI)이 깬 시각을 적으면 그쪽이 먼저: 자동 깬 기록은 지워짐
++select pg_temp.act('00000000-0000-4000-8000-0000000006aa', null);
++select lives_ok(format($$ select public.create_agent_event('req-sleep-end-0001', 'life', %L, 'Asia/Seoul', '{"kind":"sleep","phase":"end"}') $$, pg_temp.kts(0, 7, 3)), 'AI가 07:03 깸 기록');
++select pg_temp.act('00000000-0000-4000-8000-00000000060a', null);
++select is((public.health_sleep_to_diary(3, 'Asia/Seoul') - 'items'),
++  '{"enabled":true,"nights":2,"written":0,"kept":3,"removed":1,"user_first":1}'::jsonb, '회원 기록 우선 → 자동 깬 기록 지움');
++select is(pg_temp.at(0, 'end'), null, '어젯밤 자동 깬 기록 없음');
++select is((select count(*)::int from public.diary_events where payload ->> 'phase' = 'end' and occurred_at::date >= (now() - interval '1 day')::date and occurred_at > pg_temp.kts(0, 0, 0)), 1, '어젯밤 깬 기록은 회원 것 하나');
++
++-- 늦게 올라온 수면 구간 → 시각 다시 씀
++select is((public.upload_health_samples(format('[{"k":"sleep","s":%s,"e":%s,"v":0,"l":"core","d":"watch"}]',
++  pg_temp.kst(1, 4, 30), pg_temp.kst(1, 5, 50))::jsonb) ->> 'saved')::int, 1, '그제 밤 늦은 구간 올림');
++select is((public.health_sleep_to_diary(3, 'Asia/Seoul') -> 'written')::int, 1, '바뀐 깬 시각만 다시 씀');
++select is(pg_temp.at(1, 'end'), pg_temp.kts(1, 5, 50), '그제 밤 깬 시각 05:50으로');
++
++-- 직접 넣기·지우기는 막힘
++select throws_ok(format($$ insert into public.diary_events (user_id, kind, occurred_at, source_tz, payload, source, legacy_id)
++  values ('00000000-0000-4000-8000-00000000060a', 'life', now(), 'Asia/Seoul', '{"kind":"sleep","phase":"start"}', 'health_auto', 'hk-sleep-20260101-start') $$),
++  '42501', 'HEALTH_AUTO_REQUIRES_FUNCTION', '표에 health_auto 직접 넣기 불가');
++delete from public.diary_events where source = 'health_auto';
++select is((select count(*)::int from public.diary_events where source = 'health_auto'), 3, '함수 밖에서 직접 지우기는 안 됨(0줄)');
++
++-- 다른 회원·AI·OAuth
++select pg_temp.act('00000000-0000-4000-8000-00000000060b', null);
++select is((select count(*)::int from public.diary_events where source = 'health_auto'), 0, '다른 회원은 못 봄');
++select is(public.health_sleep_to_diary(3, 'Asia/Seoul'), '{"enabled":false}'::jsonb, '다른 회원은 꺼짐(남의 자료 안 씀)');
++select pg_temp.act('00000000-0000-4000-8000-0000000006aa', null);
++select throws_ok($$ select public.health_sleep_to_diary(3, 'Asia/Seoul') $$, '42501', 'NOT_ALLOWED', 'AI 전용 계정은 못 부름');
++select is((select count(*)::int from public.diary_events where source = 'health_auto'), 3, '연결된 AI는 자동 기록을 읽음');
++select pg_temp.act('00000000-0000-4000-8000-00000000060a', 'client-claude-s');
++select throws_ok($$ select public.health_sleep_diary_set(false, true) $$, '42501', 'NOT_ALLOWED', 'OAuth 토큰은 끄기·지우기 불가');
++
++-- 끄고 지우기
++select pg_temp.act('00000000-0000-4000-8000-00000000060a', null);
++select throws_ok($$ select public.health_sleep_to_diary(0, 'Asia/Seoul') $$, '22023', 'DAYS_INVALID', '날 수 범위');
++select is(public.health_sleep_diary_set(false, true), '{"sleep_to_diary":false,"deleted_events":3}'::jsonb, '끄고 자동 수면 기록 3개 지움');
++select is((select count(*)::int from public.diary_events where payload ->> 'kind' = 'sleep'), 1, '회원(AI) 기록은 남음');
++-- 다시 켜서 쓰고 → 건강 자료 끄고 지우면 같이 지워짐
++select public.health_sleep_diary_set(true);
++select public.health_sleep_to_diary(3, 'Asia/Seoul');
++select is((public.health_upload_disable(true) ->> 'deleted_sleep_events')::int, 3, '건강 자료 지울 때 자동 수면 기록도 지움');
++
++select pg_temp.adm();
++select * from finish();
++rollback;
+diff --git a/workers/mcp/src/tools.ts b/workers/mcp/src/tools.ts
+index f5dc690..0c4d81d 100644
+--- a/workers/mcp/src/tools.ts
++++ b/workers/mcp/src/tools.ts
+@@ -179,7 +179,8 @@ export function buildServer(ctx: ToolContext): McpServer {
+ 
+   server.registerTool("get_daily_log", {
+     title: "날짜별 확정 기록 조회",
+-    description: "서울 기준 하루(자정~다음 자정 전)의 확정 기록을 (시각, id) 순으로 조회합니다. 승인 대기 요청은 포함하지 않습니다.",
++    description: "서울 기준 하루(자정~다음 자정 전)의 확정 기록을 (시각, id) 순으로 조회합니다. 승인 대기 요청은 포함하지 않습니다. " +
++      "source가 health_auto인 기록은 회원이 켠 '수면을 일지에 자동 기록'이 건강 앱 밤잠에서 넣은 잠든(start)·깬(end, duration_min=잔 시간) 기록입니다. 같은 밤에 회원이 직접 적은 기록이 있으면 자동 기록은 없습니다.",
+     inputSchema: z.strictObject({
+       date: dateStr.describe("YYYY-MM-DD (Asia/Seoul)"),
+       cursor: z.string().max(200).optional(),
+-- 
+2.43.0
+

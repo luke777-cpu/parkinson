@@ -17,6 +17,7 @@ on:
     branches:
       - claude/project-thread-82lx2w
       - claude/project-thread-uxmime
+      - claude/project-thread-9oh58k
     paths:
       - "ios/**"
       - "www/**"
@@ -91,6 +92,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: 웹 시험(패키지 없이) — 수면 → 일지·곡선 아래 건강 앱 층
+        env:
+          TZ: Asia/Seoul
+        run: node ios/test/health-sleep-layer-run.js www
 
       - name: 웹 화면을 iOS 프로젝트에 복사 (npm ci + cap sync)
         run: |

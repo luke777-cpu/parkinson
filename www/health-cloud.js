@@ -10,12 +10,19 @@
    - 아이폰 쪽(ios/App/App/HealthReader.swift)이 종류마다 "어디까지 읽었나"(앵커)를 기억하고,
      여기서 서버에 다 올린 뒤에만 commit해서 앞으로 보낸다. 끊기면 다음에 같은 것부터 다시 올린다.
    - 언제: 앱을 열 때, 앱이 켜져 있는 동안 15분마다, "지금 올리기".
+   - 수면 → 일지(2026-12-31 추가, 기본 꺼짐): 켜면 올린 뒤마다 서버 health_sleep_to_diary가 밤잠의 잠든·깬 시각을
+     회원판 일지(diary_events, 출처 health_auto)에 '수면' 기록으로 넣는다. 같은 밤에 회원이 직접 적은 잠든·깬 기록이
+     있으면 서버가 그쪽을 쓰고 자동 기록은 빼거나 지운다. 끌 때 자동 기록을 지울지 고른다.
+     (supabase/migrations/20261231120000_diary_health_sleep_diary.sql)
    - 안드로이드·웹(PWA)에서는 카드를 숨기고 아무것도 하지 않는다. */
 (function(){
   "use strict";
   var CONSENT_VERSION = "health-2026-12-31";
   var ON_KEY = "yk_health_cloud_on_v1";
   var LAST_KEY = "yk_health_cloud_last_v1";     /* {at: 올린 시각(ms), sent, saved} */
+  var SLEEP_LAST_KEY = "yk_health_sleep_last_v1"; /* {at, written, removed} 마지막 수면 → 일지 결과 */
+  var SLEEP_DAYS = 3;                             /* 보통은 최근 3일 밤만 다시 맞춘다 */
+  var SLEEP_BACKFILL_DAYS = 14;                   /* 처음 켤 때 지난 2주 */
   var BATCH = 1000;
   var MAX_ROUNDS = 25;                            /* 한 번에 최대 25바퀴(처음 30일치도 보통 몇 바퀴면 끝) */
   var PERIOD_MS = 15 * 60000;
@@ -58,6 +65,17 @@
     return o;
   }
 
+  function tzName(){ try{ var z = Intl.DateTimeFormat().resolvedOptions().timeZone; return /^[A-Za-z0-9_+\/-]{1,64}$/.test(z || "") ? z : "Asia/Seoul"; }catch(e){ return "Asia/Seoul"; } }
+  /* 수면 → 일지. 서버가 켜짐 여부·회원 기록 우선·중복을 모두 판단한다. 실패해도 올리기에는 영향 없음. */
+  function syncSleep(days){
+    if(!session()) return Promise.resolve(null);
+    if(ui.server && ui.server.sleep_to_diary === false) return Promise.resolve(null);
+    return rpc("health_sleep_to_diary", { p_days: days || SLEEP_DAYS, p_tz: tzName() }).then(function(r){
+      if(r && r.enabled) writeJson(SLEEP_LAST_KEY, { at: Date.now(), written: r.written || 0, removed: r.removed || 0, nights: r.nights || 0 });
+      return r;
+    }).catch(function(){ return null; });
+  }
+
   var uploading = null;
   var ui = { msg: "", busy: false, server: null, consent: false };
 
@@ -91,7 +109,7 @@
     uploading = round().then(function(){
       writeJson(LAST_KEY, { at: Date.now(), sent: sent, saved: saved });
       if(manual) ui.msg = sent ? tr(sent + "개를 올렸어요", "Uploaded " + sent + " items") : tr("새로 올릴 건강 앱 자료가 없어요", "Nothing new to upload");
-      return { sent: sent, saved: saved };
+      return syncSleep(SLEEP_DAYS).then(function(){ return { sent: sent, saved: saved }; });
     }).catch(function(e){
       if(e && /HEALTH_UPLOAD_OFF/.test(e.message)) setOn(false);
       ui.msg = errText(e);
@@ -141,6 +159,7 @@
         (st && typeof st.samples === "number" ? ' · ' + tr("서버에 " + st.samples + "개", st.samples + " items on server") : '') +
         (st && st.last_at ? ' · ' + tr("가장 최근 ", "latest ") + fmtTime(Date.parse(st.last_at)) : '') +
         '</div></div><button class="btn" id="hcNow" style="width:auto"' + (ui.busy || uploading ? " disabled" : "") + '>' + tr("지금 올리기", "Upload now") + '</button></div>' +
+        sleepRowHtml() +
         '<div class="li"><div class="meta">' + tr("무엇을 읽을지 바꾸려면: 아이폰 설정 → 건강 → 데이터 접근 및 기기 → 약효일지", "To change what is read: iPhone Settings → Health → Data Access & Devices → 약효일지") + '</div></div>' +
         '<div class="li" style="gap:6px"><button class="btn ghost" id="hcOff" style="width:auto">' + tr("끄기", "Turn off") + '</button>' +
         '<button class="btn ghost" id="hcOffDelete" style="width:auto">' + tr("끄고 서버 자료 지우기", "Turn off and delete") + '</button></div>';
@@ -148,6 +167,34 @@
     if(ui.msg) html += '<div class="li"><div class="meta" id="hcMsg">' + esc(ui.msg) + '</div></div>';
     h.innerHTML = html;
     bind();
+  }
+  function sleepRowHtml(){
+    var st = ui.server || {}, on = st.sleep_to_diary === true, last = readJson(SLEEP_LAST_KEY) || {};
+    return '<div class="li"><div class="grow"><div class="name">' + tr("수면을 일지에 자동 기록", "Add sleep to the diary automatically") + '</div><div class="meta">' +
+      tr("켜면 건강 앱의 밤잠(잠든·깬 시각, 잔 시간)을 회원판 일지에 '수면' 기록으로 넣어요. 출처가 '건강 앱 자동'으로 따로 표시돼요. 같은 밤에 직접 적은 잠든·깬 기록이 있으면 그 기록을 쓰고 자동 기록은 빼요. 낮잠은 넣지 않아요.",
+         "When on, your night sleep from the Health app (fell asleep, woke up, minutes asleep) is added to the members diary as a sleep record, marked as 'Health app auto'. If you logged sleep yourself that night, yours is used instead. Naps are not added.") +
+      (on && typeof st.sleep_events === "number" ? '<br>' + tr("일지에 들어간 자동 수면 기록 " + st.sleep_events + "개", st.sleep_events + " automatic sleep records in the diary") + (last.at ? ' · ' + tr("마지막 확인 ", "last checked ") + fmtTime(last.at) : '') : '') +
+      '</div></div><div class="toggle' + (on ? ' on' : '') + '" id="hcSleepToggle" role="switch" aria-checked="' + on + '"></div></div>';
+  }
+  function setSleep(on){
+    if(on){
+      return busy(rpc("health_sleep_diary_set", { p_on: true }).then(function(){
+        ui.server = Object.assign({}, ui.server, { sleep_to_diary: true });
+        return syncSleep(SLEEP_BACKFILL_DAYS);
+      }).then(function(r){
+        var n = (r && r.nights) || 0;
+        ui.msg = n ? tr("켰어요. 지난 2주 밤잠 " + n + "번을 일지에 맞췄어요.", "On. Matched " + n + " nights from the last 2 weeks.")
+                   : tr("켰어요. 밤잠 자료가 올라오면 일지에 넣을게요.", "On. Sleep will be added once night sleep data arrives.");
+        return refreshServerStatus();
+      }, function(e){ ui.msg = errText(e); }));
+    }
+    var del = window.confirm(tr("자동으로 넣은 수면 기록도 일지에서 지울까요?\n확인: 지우기 · 취소: 남겨 두기",
+                                "Also delete the automatic sleep records from the diary?\nOK: delete · Cancel: keep"));
+    return busy(rpc("health_sleep_diary_set", { p_on: false, p_delete: del }).then(function(r){
+      ui.msg = del ? tr("껐고, 자동 수면 기록 " + ((r && r.deleted_events) || 0) + "개를 지웠어요", "Off; deleted " + ((r && r.deleted_events) || 0) + " records")
+                   : tr("껐어요. 이미 들어간 기록은 남아 있어요.", "Off. Existing records kept.");
+      return refreshServerStatus();
+    }, function(e){ ui.msg = errText(e); }));
   }
   function click(id, fn){ var b = document.getElementById(id); if(b) b.onclick = fn; }
   function busy(p){ ui.busy = true; render(); return p.finally(function(){ ui.busy = false; render(); }); }
@@ -168,10 +215,11 @@
       if(!isOn() && !ui.consent){ pointAtConsent(); return; }
       var b = document.getElementById(isOn() ? "hcOff" : "hcOn"); if(b) b.click();
     });
+    click("hcSleepToggle", function(){ setSleep(!(ui.server && ui.server.sleep_to_diary === true)); });
     click("hcOff", function(){ turnOff(false); });
     click("hcOffDelete", function(){
-      if(!window.confirm(tr("서버에 올라간 건강 앱 자료를 모두 지울까요? 건강 앱 안의 자료는 그대로예요. 되돌릴 수 없어요.",
-                             "Delete all uploaded Health app data from the server? Data in the Health app stays. This can't be undone."))) return;
+      if(!window.confirm(tr("서버에 올라간 건강 앱 자료를 모두 지울까요? 일지에 자동으로 넣은 수면 기록도 같이 지워져요. 건강 앱 안의 자료는 그대로예요. 되돌릴 수 없어요.",
+                             "Delete all uploaded Health app data from the server? Automatic sleep records in the diary are deleted too. Data in the Health app stays. This can't be undone."))) return;
       turnOff(true);
     });
   }
@@ -191,7 +239,7 @@
       if(del){ writeJson(LAST_KEY, null); return Promise.resolve(plugin.reset()).catch(function(){}).then(function(){ return r; }); }
       return r;
     }).then(function(r){
-      ui.msg = del ? tr("껐고, 서버 자료 " + ((r && r.deleted_samples) || 0) + "개를 지웠어요", "Off; deleted " + ((r && r.deleted_samples) || 0) + " items") : tr("껐어요. 서버 자료는 남아 있어요.", "Off. Server data kept.");
+      ui.msg = del ? tr("껐고, 서버 자료 " + ((r && r.deleted_samples) || 0) + "개" + ((r && r.deleted_sleep_events) ? "와 자동 수면 기록 " + r.deleted_sleep_events + "개" : "") + "를 지웠어요", "Off; deleted " + ((r && r.deleted_samples) || 0) + " items") : tr("껐어요. 서버 자료는 남아 있어요.", "Off. Server data kept.");
       return refreshServerStatus();
     }, function(e){ ui.msg = errText(e); }));
   }
@@ -202,6 +250,6 @@
   document.addEventListener("visibilitychange", function(){ if(document.visibilityState === "visible") soon(10000); });
   setInterval(function(){ if(document.visibilityState !== "hidden") soon(0); }, PERIOD_MS);
 
-  window.YK_HEALTH_CLOUD = { upload: upload, isOn: isOn, render: render, _consentVersion: CONSENT_VERSION };
+  window.YK_HEALTH_CLOUD = { upload: upload, isOn: isOn, render: render, syncSleep: syncSleep, _consentVersion: CONSENT_VERSION };
   Promise.resolve(window.YK_WATCH && window.YK_WATCH.ready).then(function(){ render(); if(session()) refreshServerStatus(); if(isOn()) soon(7000); });
 })();

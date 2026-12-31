@@ -22,3 +22,9 @@ iOS 보조 모듈(www/ios-native.js) 동작 시험 — jsdom으로 Capacitor 플
     cd ios/test && node health-cloud-run.js ../../www
 
 2026-12-31 결과: 35개 전부 통과. 기존 watch-cloud-run.js 28개, run.js 28개, watch-run.js 35개도 그대로 통과.
+
+수면 → 일지 토글·동기화(www/health-cloud.js)와 곡선 아래 건강 앱 층(www/health-layer.js), 패키지 없이:
+
+    cd ios/test && TZ=Asia/Seoul node health-sleep-layer-run.js ../../www
+
+2026-12-31 결과: 30개 전부 통과. GitHub 빌드에서도 돈다.
