@@ -134,6 +134,7 @@ def main():
 
     app_b = ensure_bundle(token, base, "Yakhyo Ilji")
     ensure_bundle(token, base + ".watchkitapp", "Yakhyo Ilji Watch")
+    ensure_bundle(token, base + ".watchkitapp.widget", "Yakhyo Ilji Watch Widget")
     if os.environ.get("ENSURE_HEALTHKIT", "").strip() == "1":
         ensure_capability(token, app_b, "HEALTHKIT")
 

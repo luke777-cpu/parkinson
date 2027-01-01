@@ -33,6 +33,8 @@
 		7A11CE00000000000000001A /* PhoneLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000001B /* PhoneLink.swift */; };
 		7A11CE00000000000000001C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000001D /* Assets.xcassets */; };
 		7A11CE00000000000000001E /* YakhyoWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = 7A11CE000000000000000002 /* YakhyoWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7B22CE000000000000000004 /* YakhyoComplication.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B22CE000000000000000003 /* YakhyoComplication.swift */; };
+		7B22CE00000000000000000D /* YakhyoWatchWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7B22CE000000000000000002 /* YakhyoWatchWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -42,6 +44,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 7A11CE000000000000000001;
 			remoteInfo = YakhyoWatch;
+		};
+		7B22CE00000000000000000F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7B22CE000000000000000001;
+			remoteInfo = YakhyoWatchWidget;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -55,6 +64,17 @@
 				7A11CE00000000000000001E /* YakhyoWatch.app in Embed Watch Content */,
 			);
 			name = "Embed Watch Content";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7B22CE00000000000000000E /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				7B22CE00000000000000000D /* YakhyoWatchWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -90,6 +110,9 @@
 		7A11CE000000000000000021 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		7A11CE000000000000000022 /* YakhyoWatch-MovementDisorder.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "YakhyoWatch-MovementDisorder.entitlements"; sourceTree = "<group>"; };
 		7A11CE000000000000000002 /* YakhyoWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = YakhyoWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7B22CE000000000000000002 /* YakhyoWatchWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = YakhyoWatchWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7B22CE000000000000000003 /* YakhyoComplication.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YakhyoComplication.swift; sourceTree = "<group>"; };
+		7B22CE000000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -108,6 +131,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7B22CE000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -118,6 +148,7 @@
 				504EC3061FED79650016851F /* App */,
 				7A11CE000000000000000024 /* Shared */,
 				7A11CE000000000000000025 /* YakhyoWatch */,
+				7B22CE000000000000000006 /* YakhyoWatchWidget */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -127,6 +158,7 @@
 			children = (
 				504EC3041FED79650016851F /* App.app */,
 				7A11CE000000000000000002 /* YakhyoWatch.app */,
+				7B22CE000000000000000002 /* YakhyoWatchWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -179,6 +211,15 @@
 			path = YakhyoWatch;
 			sourceTree = "<group>";
 		};
+		7B22CE000000000000000006 /* YakhyoWatchWidget */ = {
+			isa = PBXGroup;
+			children = (
+				7B22CE000000000000000003 /* YakhyoComplication.swift */,
+				7B22CE000000000000000005 /* Info.plist */,
+			);
+			path = YakhyoWatchWidget;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -211,15 +252,34 @@
 				7A11CE000000000000000028 /* Sources */,
 				7A11CE000000000000000023 /* Frameworks */,
 				7A11CE000000000000000029 /* Resources */,
+				7B22CE00000000000000000E /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				7B22CE000000000000000010 /* PBXTargetDependency */,
 			);
 			name = YakhyoWatch;
 			productName = YakhyoWatch;
 			productReference = 7A11CE000000000000000002 /* YakhyoWatch.app */;
 			productType = "com.apple.product-type.application";
+		};
+		7B22CE000000000000000001 /* YakhyoWatchWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7B22CE00000000000000000A /* Build configuration list for PBXNativeTarget "YakhyoWatchWidget" */;
+			buildPhases = (
+				7B22CE000000000000000007 /* Sources */,
+				7B22CE000000000000000008 /* Frameworks */,
+				7B22CE000000000000000009 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = YakhyoWatchWidget;
+			productName = YakhyoWatchWidget;
+			productReference = 7B22CE000000000000000002 /* YakhyoWatchWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -236,6 +296,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					7A11CE000000000000000001 = {
+						CreatedOnToolsVersion = 26.0;
+						ProvisioningStyle = Automatic;
+					};
+					7B22CE000000000000000001 = {
 						CreatedOnToolsVersion = 26.0;
 						ProvisioningStyle = Automatic;
 					};
@@ -259,6 +323,7 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				7A11CE000000000000000001 /* YakhyoWatch */,
+				7B22CE000000000000000001 /* YakhyoWatchWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -282,6 +347,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				7A11CE00000000000000001C /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7B22CE000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -319,6 +391,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7B22CE000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7B22CE000000000000000004 /* YakhyoComplication.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -326,6 +406,11 @@
 			isa = PBXTargetDependency;
 			target = 7A11CE000000000000000001 /* YakhyoWatch */;
 			targetProxy = 7A11CE00000000000000001F /* PBXContainerItemProxy */;
+		};
+		7B22CE000000000000000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7B22CE000000000000000001 /* YakhyoWatchWidget */;
+			targetProxy = 7B22CE00000000000000000F /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -556,6 +641,56 @@
 			};
 			name = Release;
 		};
+		7B22CE00000000000000000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = YakhyoWatchWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(YK_BUNDLE_BASE).watchkitapp.widget";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Debug;
+		};
+		7B22CE00000000000000000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = YakhyoWatchWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 2.17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(YK_BUNDLE_BASE).watchkitapp.widget";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				WATCHOS_DEPLOYMENT_TARGET = 10.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -582,6 +717,15 @@
 			buildConfigurations = (
 				7A11CE00000000000000002A /* Debug */,
 				7A11CE00000000000000002B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7B22CE00000000000000000A /* Build configuration list for PBXNativeTarget "YakhyoWatchWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7B22CE00000000000000000B /* Debug */,
+				7B22CE00000000000000000C /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
