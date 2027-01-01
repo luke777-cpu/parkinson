@@ -65,7 +65,7 @@
 - pgTAP 새 `diary_assist_commands.test.sql` 60개 통과(로컬 PostgreSQL 16 + auth 스텁). 기존 묶음은 예전과 같음(`diary_bridge` 5번 1개만 실패, 12/11부터).
 - Worker `assist.ts`: tsc 통과(SDK 타입만 작은 대역으로), 순수 함수 시험 통과. Worker 전체 `npm test`는 패키지를 안 깔아서 못 돌림 → 미니PC에서.
 - 아이폰 화면 `assist-run.js` 23개 통과(패키지 없이).
-- Swift: GitHub Actions 빌드(업로드 없음)로 확인.
+- Swift: GitHub Actions 빌드만 run 53085705529(실행 22) ARCHIVE SUCCEEDED, 업로드 없음. 첫 시도는 애플 API 읽기 시간 초과(러너 문제) → 실패 잡 다시 실행으로 통과.
 
 ## 형이 "반영해" 한 뒤 순서
 
