@@ -7,7 +7,8 @@
    - 고치면 서버 줄도 고치고, 지우면 서버 줄도 지운다. 같은 기록(백업으로 옮긴 것)은 id가 같아 한 줄이다.
    - 겹침(기본 "하나만"): 서버에 같은 종류·10분 안 기록(보통 AI가 넣은 것)이 먼저 있으면 올리지 않고 연결만 한다.
    - 내려받기(켜면 같이): 서버의 AI 기록·다른 기기에서 누른 기록·건강 앱 수면 기록을 이 기기 기록에 넣는다(최근 90일).
-     AI·건강 앱 기록은 이 기기에서 지워도 서버에서는 안 지워진다(다시 내려받지 않을 뿐).
+     AI·건강 앱 기록은 이 기기에서 지워도 서버에 남아 다음 맞추기 때 다시 내려온다(서버에서 취소해야 사라짐).
+     (2027-01-01 고침: 예전엔 '넣은 적 있음' 표시로 다시 안 받았는데, 백업 불러오기 등으로 기기 기록이 바뀌면 영영 안 내려오는 문제가 있었다.)
    - 서버: public.app_sync_set / app_sync_push / app_sync_pull / app_sync_status
      (supabase/migrations/20270101120000_diary_app_sync.sql). 직접 로그인만 쓰기, AI 전용 계정·OAuth는 못 씀.
    - 언제: 기록을 저장하면 20초 뒤 올리기, 앱을 열 때·켜져 있는 동안 10분마다 올리기+내려받기, "지금 맞추기".
@@ -272,7 +273,7 @@
           var it = toItem(ev); if(it) L[lid] = { h: it.h, t: "server", ev: r.id };
           return;
         }
-        if(byCloud[r.id] || local["cloud-" + r.id] || M[r.id]) return;   /* 이미 넣었거나, 넣은 뒤 이 기기에서 지움 */
+        if(byCloud[r.id] || local["cloud-" + r.id]) return;            /* 이미 있음 */
         if((r.linked_ids || []).some(function(x){ return local[x]; })) return;   /* 이 기기 기록과 연결됨(겹침) */
         if(on.keepFirst !== false){                              /* 올리지 않은 지난 기록과 겹치면 넣지 않음 */
           var k = matchKey(r.kind, r.payload), t = Date.parse(r.occurred_at);
@@ -328,7 +329,7 @@
       return out;
     }).catch(function(e){
       if(e && /APP_SYNC_OFF/.test(e.message)){ writeJson(ON_KEY, null); ui.msg = tr("다른 곳에서 꺼져 있어요. 다시 켜 주세요.", "Sync was turned off elsewhere. Turn it on again."); }
-      else { var c = cloud(); ui.msg = c && c.errText ? c.errText(e) : String(e && e.message || e); }
+      else { var c = cloud(); ui.msg = (c && c.errText ? c.errText(e) : "") + " (" + String(e && (e.name + ": " + e.message) || e).slice(0, 160) + ")"; }
       return null;
     }).finally(function(){ running = null; render(); });
     return running;
@@ -373,6 +374,13 @@
     var d = new Date(ms); function p(n){ return ("0" + n).slice(-2); }
     return (d.getMonth() + 1) + "/" + d.getDate() + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
+  /* 문제 찾기용: 이 기기 기록 수, 그중 서버에서 받은 것 수 */
+  function countsText(){
+    var d = getDb(); if(!d) return ' · ' + tr("이 기기 기록을 못 읽음", "can't read device records");
+    var own = 0, got = 0;
+    d.events.forEach(function(e){ if(!e) return; if(e.cloudId || e.syncFrom) got++; else if(ownEvent(e)) own++; });
+    return ' · ' + tr("이 기기 기록 " + own + "개, 서버에서 받은 것 " + got + "개", own + " own, " + got + " from server");
+  }
   function host(){ return document.getElementById("appSyncCard"); }
   function render(){
     var h = host(); if(!h) return;
@@ -387,36 +395,37 @@
       ' <a href="privacy.html" target="_blank" rel="noopener">' + tr("개인정보 처리방침", "Privacy policy") + '</a></div></div></div>';
     if(!on){
       html += '<div class="li" style="flex-wrap:wrap; gap:8px">' +
-        '<label style="display:flex; gap:10px; align-items:flex-start; width:100%; cursor:pointer"><input id="asKeep" type="checkbox" style="flex:0 0 24px; width:24px; height:24px; margin:2px 0 0; accent-color:var(--accent)"' + (ui.keepFirst ? " checked" : "") + '><span class="meta" style="flex:1">' +
+        '<label style="display:flex; gap:10px; align-items:flex-start; width:100%; cursor:pointer"><input id="apsKeep" type="checkbox" style="flex:0 0 24px; width:24px; height:24px; margin:2px 0 0; accent-color:var(--accent)"' + (ui.keepFirst ? " checked" : "") + '><span class="meta" style="flex:1">' +
         tr("겹치면 하나만 두기(추천) — 같은 약·같은 상태·같은 생활 기록이 10분 안에 서버에 먼저 있으면(보통 AI가 넣은 것) 앱 기록은 올리지 않아요. 끄면 두 줄로 남아 곡선에 두 번 잡혀요.",
            "Keep one when they overlap (recommended) — if the same record already exists on the server within 10 minutes, this app's copy isn't uploaded.") + '</span></label>' +
-        '<label style="display:flex; gap:10px; align-items:flex-start; width:100%; cursor:pointer"><input id="asBackfill" type="checkbox" style="flex:0 0 24px; width:24px; height:24px; margin:2px 0 0; accent-color:var(--accent)"' + (ui.backfill ? " checked" : "") + '><span class="meta" style="flex:1">' +
+        '<label style="display:flex; gap:10px; align-items:flex-start; width:100%; cursor:pointer"><input id="apsBackfill" type="checkbox" style="flex:0 0 24px; width:24px; height:24px; margin:2px 0 0; accent-color:var(--accent)"' + (ui.backfill ? " checked" : "") + '><span class="meta" style="flex:1">' +
         tr("이 기기에 이미 있는 지난 기록도 올리기 — 끄면 켠 뒤 새로 누른 기록만 올라가요.", "Also upload records already on this device — otherwise only new ones.") + '</span></label>' +
-        '<button class="btn" id="asOn" style="width:auto"' + (ui.busy ? " disabled" : "") + '>' + tr("켜기", "Turn on") + '</button></div>';
+        '<button class="btn" id="apsOn" style="width:auto"' + (ui.busy ? " disabled" : "") + '>' + tr("켜기", "Turn on") + '</button></div>';
     } else {
       html += '<div class="li"><div class="grow"><div class="meta">' +
         tr("마지막으로 맞춘 때", "Last sync") + ': ' + fmtTime(last.pull || last.push) +
         (st && typeof st.events === "number" ? ' · ' + tr("서버의 앱 기록 " + st.events + "개", st.events + " app records on server") : '') +
         (st && typeof st.links === "number" && st.links ? ' · ' + tr("겹쳐서 연결 " + st.links + "개", st.links + " linked") : '') +
         (on.keepFirst === false ? ' · ' + tr("겹쳐도 둘 다", "keep both") : '') +
-        '</div></div><button class="btn" id="asNow" style="width:auto"' + (ui.busy || running ? " disabled" : "") + '>' + tr("지금 맞추기", "Sync now") + '</button></div>' +
-        '<div class="li"><div class="meta">' + tr("AI·건강 앱이 넣은 기록은 이 기기에서 지워도 서버에는 남아요(회원판 화면에서 취소).", "Records added by your AI or Health stay on the server if deleted here.") + '</div></div>' +
-        '<div class="li" style="gap:6px"><button class="btn ghost" id="asOff" style="width:auto">' + tr("끄기", "Turn off") + '</button>' +
-        '<button class="btn ghost" id="asOffDelete" style="width:auto">' + tr("끄고 올린 앱 기록 지우기", "Turn off and delete uploads") + '</button></div>';
+        countsText() +
+        '</div></div><button class="btn" id="apsNow" style="width:auto"' + (ui.busy || running ? " disabled" : "") + '>' + tr("지금 맞추기", "Sync now") + '</button></div>' +
+        '<div class="li"><div class="meta">' + tr("AI·건강 앱이 넣은 기록은 이 기기에서 지워도 서버에 남아 다시 내려와요. 지우려면 회원판에서 취소하세요.", "Records added by your AI or Health come back if deleted here; cancel them on the members site.") + '</div></div>' +
+        '<div class="li" style="gap:6px"><button class="btn ghost" id="apsOff" style="width:auto">' + tr("끄기", "Turn off") + '</button>' +
+        '<button class="btn ghost" id="apsOffDelete" style="width:auto">' + tr("끄고 올린 앱 기록 지우기", "Turn off and delete uploads") + '</button></div>';
     }
-    if(ui.msg) html += '<div class="li"><div class="meta" id="asMsg">' + esc(ui.msg) + '</div></div>';
+    if(ui.msg) html += '<div class="li"><div class="meta" id="apsMsg">' + esc(ui.msg) + '</div></div>';
     h.innerHTML = html;
     bind();
   }
   function click(id, fn){ var b = document.getElementById(id); if(b) b.onclick = fn; }
   function busy(p){ ui.busy = true; render(); return p.catch(function(e){ var c = cloud(); ui.msg = c && c.errText ? c.errText(e) : String(e); }).finally(function(){ ui.busy = false; render(); }); }
   function bind(){
-    var k = document.getElementById("asKeep"); if(k) k.onchange = function(){ ui.keepFirst = k.checked; };
-    var b = document.getElementById("asBackfill"); if(b) b.onchange = function(){ ui.backfill = b.checked; };
-    click("asOn", function(){ ui.msg = ""; busy(enable()); });
-    click("asNow", function(){ ui.msg = tr("맞추는 중…", "Syncing…"); render(); sync(true).then(refreshServerStatus); });
-    click("asOff", function(){ busy(disable(false)); });
-    click("asOffDelete", function(){
+    var k = document.getElementById("apsKeep"); if(k) k.onchange = function(){ ui.keepFirst = k.checked; };
+    var b = document.getElementById("apsBackfill"); if(b) b.onchange = function(){ ui.backfill = b.checked; };
+    click("apsOn", function(){ ui.msg = ""; busy(enable()); });
+    click("apsNow", function(){ ui.msg = tr("맞추는 중…", "Syncing…"); render(); sync(true).then(refreshServerStatus); });
+    click("apsOff", function(){ busy(disable(false)); });
+    click("apsOffDelete", function(){
       if(!window.confirm(tr("서버에 올린 앱 기록을 모두 지울까요? AI·건강 앱 기록과 이 기기 기록은 그대로예요. 되돌릴 수 없어요.",
                              "Delete all records this app uploaded? AI/Health records and this device's records stay. This can't be undone."))) return;
       busy(disable(true));
