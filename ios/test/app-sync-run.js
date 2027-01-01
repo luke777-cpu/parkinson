@@ -77,11 +77,11 @@ const kst = s => Date.parse(s + "+09:00");
     { id: "p5", type: "life", kind: "exercise", phase: "end", exType: "기타", exTypeCustom: "수영", durationMin: 30, ts: kst("2027-01-01T13:00"), memo: "" },
   ]);
   await sleep(20);
-  ok("card hidden content before on shows choices", /asKeep/.test(phone.el("appSyncCard").innerHTML) && /asBackfill/.test(phone.el("appSyncCard").innerHTML));
+  ok("card hidden content before on shows choices", /apsKeep/.test(phone.el("appSyncCard").innerHTML) && /apsBackfill/.test(phone.el("appSyncCard").innerHTML));
   ok("save hooked", phone.ctx.save.__ykAppSync === true);
 
   // 켜기(겹치면 하나만 + 지난 기록도)
-  phone.el("asOn").onclick(); await sleep(50);
+  phone.el("apsOn").onclick(); await sleep(50);
   for(let i = 0; i < 40 && !phone.S().isOn(); i++) await sleep(25);
   await phone.S().sync(true);
   const rows1 = JSON.parse(psql(`select coalesce(jsonb_agg(jsonb_build_object('src',source,'lid',legacy_id,'p',payload) order by occurred_at),'[]') from public.diary_events where user_id='${A}'`));
@@ -97,7 +97,7 @@ const kst = s => Date.parse(s + "+09:00");
   // 아이패드: 빈 기기, 켜기(지난 기록 없음)
   const pad = makeDevice("pad", []);
   await sleep(20);
-  pad.el("asBackfill").checked = false; pad.el("asBackfill").onchange(); pad.el("asOn").onclick();
+  pad.el("apsBackfill").checked = false; pad.el("apsBackfill").onchange(); pad.el("apsOn").onclick();
   for(let i = 0; i < 40 && !pad.S().isOn(); i++) await sleep(25);
   await pad.S().sync(true);
   const dEv = pad.events();
@@ -133,11 +133,23 @@ const kst = s => Date.parse(s + "+09:00");
   await phone.S().sync(false); await pad.S().sync(false);
   ok("AI-cancelled state removed on both", !phone.events().some(e => e.cloudId && e.type === "state") && !pad.events().some(e => e.cloudId && e.type === "state"));
 
-  // 아이폰에서 AI 수면 기록을 지우면 다시 안 내려옴(서버엔 남음)
+  // 아이폰에서 AI 수면 기록을 지워도 서버에 남아 있으니 다시 내려옴(2027-01-01 고침)
   phone.ctx.db.events = phone.events().filter(e => !(e.cloudId && e.type === "life")); phone.appSave();
   await phone.S().sync(false);
-  ok("deleted mirror not re-pulled", !phone.events().some(e => e.cloudId && e.type === "life"));
+  ok("deleted mirror comes back from server", phone.events().filter(e => e.cloudId && e.type === "life").length === 1);
   ok("AI sleep still on server", psql(`select count(*) from public.diary_events where user_id='${A}' and source='agent_auto' and kind='life'`) === "1");
+
+  // 백업 불러오기처럼 기기 기록이 통째로 바뀌어도 서버 기록이 다시 내려옴(형 아이폰에서 생긴 문제)
+  const keepOwn = phone.events().filter(e => !e.cloudId);
+  phone.ctx.db = { events: keepOwn.slice() }; vm.runInContext("db = this.db", phone.ctx);
+  await phone.S().sync(false);
+  ok("after db replaced, AI rows come back", phone.events().filter(e => e.cloudId && e.type === "life").length === 1);
+  ok("card shows counts", /서버에서 받은 것 \d+개/.test(phone.el("appSyncCard").innerHTML));
+
+  // 비서 명령 카드와 버튼 id가 겹치지 않음
+  const assistIds = (fs.readFileSync(path.join(WWW, "assist.js"), "utf8").match(/id=\\?"(as[A-Za-z]+)/g) || []).map(x => x.replace(/.*"/, ""));
+  const mine = (fs.readFileSync(path.join(WWW, "app-sync.js"), "utf8").match(/id=\\?"(aps[A-Za-z]+)/g) || []).map(x => x.replace(/.*"/, ""));
+  ok("no id clash with assist card", mine.length >= 5 && !mine.some(x => assistIds.includes(x)), mine.join(","));
 
   // AI가 p1과 겹쳤던 퍼킨을 취소하면 p1이 앱 기록으로 올라감
   psql(`delete from public.diary_events where user_id='${A}' and source='agent_auto' and kind='med'`);
@@ -152,7 +164,7 @@ const kst = s => Date.parse(s + "+09:00");
 
   // 끄고 올린 앱 기록 지우기 → app_sync 줄만 지워짐, 기기 기록 그대로
   const padCount = pad.events().length;
-  phone.el("asOffDelete").onclick();
+  phone.el("apsOffDelete").onclick();
   for(let i = 0; i < 40 && phone.S().isOn(); i++) await sleep(25);
   await sleep(50);
   ok("off+delete removes app rows", psql(`select count(*) from public.diary_events where user_id='${A}' and source='app_sync'`) === "0");
