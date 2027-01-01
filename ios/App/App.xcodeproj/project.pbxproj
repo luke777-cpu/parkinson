@@ -20,6 +20,7 @@
 		7A11CE000000000000000007 /* WatchReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE000000000000000008 /* WatchReceiver.swift */; };
 		7A11CE00000000000000002C /* HealthReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000002D /* HealthReader.swift */; };
 		7A11CE00000000000000002E /* YKHealthPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000002F /* YKHealthPlugin.swift */; };
+		7A11CE000000000000000040 /* YKAssistPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE000000000000000041 /* YKAssistPlugin.swift */; };
 		7A11CE000000000000000009 /* WatchMinute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000000A /* WatchMinute.swift */; };
 		7A11CE00000000000000000B /* WatchMinute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000000A /* WatchMinute.swift */; };
 		7A11CE00000000000000000C /* YakhyoWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A11CE00000000000000000D /* YakhyoWatchApp.swift */; };
@@ -74,6 +75,7 @@
 		7A11CE000000000000000008 /* WatchReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchReceiver.swift; sourceTree = "<group>"; };
 		7A11CE00000000000000002D /* HealthReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthReader.swift; sourceTree = "<group>"; };
 		7A11CE00000000000000002F /* YKHealthPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YKHealthPlugin.swift; sourceTree = "<group>"; };
+		7A11CE000000000000000041 /* YKAssistPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YKAssistPlugin.swift; sourceTree = "<group>"; };
 		7A11CE000000000000000030 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
 		7A11CE00000000000000000D /* YakhyoWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YakhyoWatchApp.swift; sourceTree = "<group>"; };
 		7A11CE00000000000000000F /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -139,6 +141,7 @@
 				7A11CE000000000000000008 /* WatchReceiver.swift */,
 				7A11CE00000000000000002D /* HealthReader.swift */,
 				7A11CE00000000000000002F /* YKHealthPlugin.swift */,
+				7A11CE000000000000000041 /* YKAssistPlugin.swift */,
 				7A11CE000000000000000030 /* App.entitlements */,
 				504EC30B1FED79650016851F /* Main.storyboard */,
 				504EC30E1FED79650016851F /* Assets.xcassets */,
@@ -295,6 +298,7 @@
 				7A11CE000000000000000007 /* WatchReceiver.swift in Sources */,
 				7A11CE00000000000000002C /* HealthReader.swift in Sources */,
 				7A11CE00000000000000002E /* YKHealthPlugin.swift in Sources */,
+				7A11CE000000000000000040 /* YKAssistPlugin.swift in Sources */,
 				7A11CE000000000000000009 /* WatchMinute.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

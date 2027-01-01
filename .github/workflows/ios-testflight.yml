@@ -18,6 +18,7 @@ on:
       - claude/project-thread-82lx2w
       - claude/project-thread-uxmime
       - claude/project-thread-9oh58k
+      - claude/project-thread-ytmygt
     paths:
       - "ios/**"
       - "www/**"
