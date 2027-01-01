@@ -206,6 +206,7 @@
     bind();
     /* 같은 로그인을 쓰는 건강 앱 자료 카드(health-cloud.js)도 다시 그린다 */
     try{ if(window.YK_HEALTH_CLOUD) window.YK_HEALTH_CLOUD.render(); }catch(e){}
+    try{ if(window.YK_APP_SYNC) window.YK_APP_SYNC.render(); }catch(e){}
   }
   function click(id, fn){ var b = document.getElementById(id); if(b) b.onclick = fn; }
   function busy(p){ ui.busy = true; render(); return p.finally(function(){ ui.busy = false; render(); }); }
